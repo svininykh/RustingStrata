@@ -2768,6 +2768,7 @@ impl Backend for Gpu {
         Ok(())
     }
 
+    fn moe_indirect_supported(&self) -> bool { true }
     fn moe_mailbox_optional(&self) -> bool { true }
 
     fn has_lora_rows(&self) -> bool { true }
