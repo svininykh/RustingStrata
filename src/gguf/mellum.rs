@@ -372,3 +372,60 @@ fn instruct_chat() {
         }
     }
 }
+
+#[test]
+fn yarn_log_multiplier_policy() {
+    let mut g = tiny("yarn-log-mul");
+    let baseline = ModelConfig::from_gguf(&g).unwrap().mellum_rope.unwrap();
+    // Neutral zero values preserve the exact attention_factor from yarn_attn_factor.
+    for neutral in [Value::F32(0.0), Value::F32(-0.0), Value::F64(0.0), Value::U32(0), Value::I32(0)] {
+        g.meta.insert("mellum.rope.scaling.yarn_log_multiplier".into(), neutral);
+        let parsed = ModelConfig::from_gguf(&g).unwrap().mellum_rope.unwrap();
+        assert_eq!(parsed.attention_factor, baseline.attention_factor);
+    }
+    // Non-neutral or invalid values must be rejected explicitly (no silent ignoring or double-scaling).
+    for bad in [
+        Value::F32(0.1), Value::F32(1.0), Value::F32(-0.1), Value::F64(0.05), Value::U32(1),
+        Value::F32(f32::NAN), Value::F32(f32::INFINITY), Value::F32(f32::NEG_INFINITY),
+        Value::Bool(false), Value::Bool(true), Value::Str("0".into()),
+    ] {
+        g.meta.insert("mellum.rope.scaling.yarn_log_multiplier".into(), bad);
+        let err = ModelConfig::from_gguf(&g).unwrap_err();
+        assert!(format!("{err:#}").contains("yarn_log_multiplier"), "{err:#}");
+    }
+}
+
+#[test]
+fn cpu_only_admission_and_discovery() {
+    use crate::config::{is_supported_arch, is_supported_arch_for, supports_gpu_arch};
+    assert!(is_supported_arch("mellum"));
+    assert!(!supports_gpu_arch("mellum"));
+    assert!(is_supported_arch_for("mellum", false));
+    assert!(!is_supported_arch_for("mellum", true));
+    for arch in ["qwen3", "qwen3moe", "flint"] {
+        assert!(is_supported_arch_for(arch, false), "{arch} cpu");
+        assert!(is_supported_arch_for(arch, true), "{arch} gpu");
+    }
+
+    let g = tiny("admission");
+    let cfg = ModelConfig::from_gguf(&g).unwrap();
+    assert!(!cfg.supports_gpu());
+    let err = cfg.ensure_gpu_supported().unwrap_err();
+    assert!(format!("{err:#}").contains("CPU execution"), "{err:#}");
+
+    // Server discovery must hide Mellum in GPU-only mode and expose it in CPU mode,
+    // while keeping non-Mellum supported architectures visible in both modes.
+    let dir = std::env::temp_dir().join(format!("strata-mellum-discover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mellum_path = dir.join("mellum-tiny.gguf");
+    make_mellum_tiny(&mellum_path);
+    let qwen_path = dir.join("qwen3-tiny.gguf");
+    crate::testutil::make_qwen3(&qwen_path, 1);
+
+    let cpu_ids: Vec<String> = crate::serve::list_models_for(&dir, false).into_iter().map(|m| m.0).collect();
+    let gpu_ids: Vec<String> = crate::serve::list_models_for(&dir, true).into_iter().map(|m| m.0).collect();
+    assert_eq!(cpu_ids, ["mellum-tiny.gguf", "qwen3-tiny.gguf"]);
+    assert_eq!(gpu_ids, ["qwen3-tiny.gguf"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

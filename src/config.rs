@@ -377,6 +377,16 @@ pub fn is_supported_arch(name: &str) -> bool {
     arch(name).is_some() || OWN_ARCHS.contains(&name)
 }
 
+/// Whether `name` is supported for GPU execution (currently all supported architectures except CPU-only Mellum).
+pub fn supports_gpu_arch(name: &str) -> bool {
+    is_supported_arch(name) && name != "mellum"
+}
+
+/// Whether `name` is supported for the requested execution mode (`gpu == true` requires GPU support).
+pub fn is_supported_arch_for(name: &str, gpu: bool) -> bool {
+    if gpu { supports_gpu_arch(name) } else { is_supported_arch(name) }
+}
+
 /// Mellum uses plain NeoX RoPE on local layers and YaRN on full layers.
 #[derive(Clone, Debug)]
 pub struct MellumRope {
@@ -418,6 +428,14 @@ impl MellumRope {
         };
         ensure!(rope.factor >= 1.0 && rope.beta_fast > rope.beta_slow && rope.context >= rope.original_context,
             "invalid Mellum YaRN parameters");
+        if let Some(mul) = g.meta.get("mellum.rope.scaling.yarn_log_multiplier") {
+            ensure!(!matches!(mul, crate::gguf::Value::Bool(_)),
+                "mellum.rope.scaling.yarn_log_multiplier: expected a number");
+            let v = mul.as_f32().filter(|v| v.is_finite())
+                .context("mellum.rope.scaling.yarn_log_multiplier: expected a finite number")?;
+            ensure!(v == 0.0,
+                "unsupported non-zero mellum.rope.scaling.yarn_log_multiplier ({v}): Mellum YaRN attention gain is already folded into mellum.rope.scaling.yarn_attn_factor");
+        }
         Ok(rope)
     }
 }
@@ -663,6 +681,13 @@ impl ModelConfig {
     }
 
     pub fn is_moe(&self) -> bool { self.n_expert > 0 }
+    /// Whether this model architecture can be executed on a GPU backend.
+    pub fn supports_gpu(&self) -> bool { self.mellum_rope.is_none() && supports_gpu_arch(&self.arch) }
+    /// Reject GPU execution for CPU-only architectures with an actionable error.
+    pub fn ensure_gpu_supported(&self) -> anyhow::Result<()> {
+        ensure!(self.supports_gpu(), "Mellum requires CPU execution (omit --gpu) until GPU YaRN is supported");
+        Ok(())
+    }
     /// Layer `il` uses the MoE FFN (dense-lead architectures start with `n_dense` dense layers).
     pub fn is_moe_layer(&self, il: usize) -> bool { self.n_expert > 0 && il >= self.n_dense }
     /// DeltaNet value head size (0 without DeltaNet layers).
