@@ -1,0 +1,21 @@
+   Compiling rusting_strata v1.8.7 (/tmp/rustingstrata-mellum-vulkan-research)
+    Finished `test` profile [optimized + debuginfo] target(s) in 2m 01s
+     Running tests/backend.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/628283c9618aa321/out/backend-628283c9618aa321)
+
+running 1 test
+attn_prefill.glsl:178: error: '=' :  cannot convert from ' const coopmat<3, 16, 16, 2> float' to ' temp coopmat<3, 16, 16> float'
+1 error generated.
+
+thread 'spirv_is_fresh' (607) panicked at tests/backend.rs:177:5:
+assertion failed: st.success()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test spirv_is_fresh ... FAILED
+
+failures:
+
+failures:
+    spirv_is_fresh
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.34s
+
+error: test failed, to rerun pass `--test backend`

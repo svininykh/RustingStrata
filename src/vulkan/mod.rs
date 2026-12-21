@@ -91,6 +91,7 @@ const SPV: &[(&str, &[u8])] = &[
     ("qsa_select", include_bytes!("spv/qsa_select.spv")),
     ("rms_norm", include_bytes!("spv/rms_norm.spv")),
     ("rope_neox", include_bytes!("spv/rope_neox.spv")),
+    ("rope_table_research", include_bytes!("spv/rope_table_research.spv")),
     ("router_topk", include_bytes!("spv/router_topk.spv")),
     ("ssm_gates", include_bytes!("spv/ssm_gates.spv")),
     ("situ", include_bytes!("spv/situ.spv")),
@@ -1887,6 +1888,10 @@ impl Backend for Vk {
     fn l2_norm(&self, x: u64, n: usize, per: usize, stride: usize, rows: usize, eps: f32) -> anyhow::Result<()> {
         self.run("l2_norm", &[], [rows, 1, 1], &[&x, &(n as u32), &(per as u32), &(stride as u32), &eps])
     }
+    fn rope_table(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, fr: u64, gain: f32) -> anyhow::Result<()> {
+        ensure!(per > 0 && heads % per == 0 && n_rot <= stride && n_rot % 2 == 0, "invalid prepared RoPE shape");
+        self.run("rope_table_research", &[], [heads / per, 1, 1], &[&x, &step, &fr, &(stride as u32), &(per as u32), &(n_rot as u32), &gain])
+    }
     fn rope_pairs(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, base: f32, lo: usize, hi: usize) -> anyhow::Result<()> {
         let ts = (base as f64).powf(-2.0 / n_rot as f64);
         self.run("rope_neox", &[], [heads / per, 1, 1], &[&x, &step, &Ts(ts, self.0.fp64), &(stride as u32), &(per as u32), &(n_rot as u32), &(lo as u32), &(hi as u32), &0u32, &0u32, &0u32, &0u32, &0u32])
@@ -2663,4 +2668,33 @@ fn vulkan_copy_beside_and_independent_round_trip() {
     let got_l2 = read_f32(&vk, &acc_l, n_large);
     for i in 0..n_small { assert_eq!(got_s2[i], 2.0 * (4.0 + small_src[i]) + small2[i], "copy_independent small[{i}]"); }
     for i in 0..n_large { assert_eq!(got_l2[i], (3.0 + large_src[i]) + large2[i], "copy_independent large[{i}]"); }
+}
+
+// Isolated research shader validation; it is not wired into model admission or inference.
+#[test]
+fn mellum_research_prepared_rope_on_vulkan() -> anyhow::Result<()> {
+    let vk = Vk::new(0)?;
+    let gpu = &vk as &dyn Backend;
+    let cfg = crate::config::MellumRope { local_base: 500000.0, factor: 16.0, original_context: 8192,
+        context: 131072, beta_fast: 32.0, beta_slow: 1.0, attention_factor: 1.2772589 };
+    let tables = cfg.prepare(128, 500000.0);
+    let x: Vec<f32> = (0..3*2*128).map(|i| ((i as f32 * 0.7548777).fract() - 0.5) * 2.0).collect();
+    for local in [true, false] {
+        let table = tables.for_layer(local);
+        let split: Vec<f32> = table.frequencies().iter().flat_map(|&f| { let hi = f as f32; [hi, (f - hi as f64) as f32] }).collect();
+        let df = gpu.zeros::<f32>(split.len())?; gpu.put(&split, &df, 0)?;
+        for pos in [0usize, 1, 127, 1023, 1024, 8191, 8192, 32768, 131071] {
+            let dx = gpu.zeros::<f32>(x.len())?; gpu.put(&x, &dx, 0)?;
+            let step = gpu.zeros::<i32>(2)?; gpu.put(&[pos as i32, 0], &step, 0)?;
+            vk.run("rope_table_research", &[], [3, 1, 1], &[&dx.addr(), &step.addr(), &df.addr(), &128u32, &2u32, &128u32, &table.gain()])?;
+            gpu.sync()?;
+            let got = gpu.get::<f32>(&dx, 0, x.len())?;
+            let mut want = x.clone();
+            for (h, chunk) in want.chunks_exact_mut(128).enumerate() { table.apply(chunk, pos + h / 2); }
+            let err = got.iter().zip(&want).map(|(a,b)| (a-b).abs()).fold(0.0f32, f32::max);
+            eprintln!("{} pos {} max abs {:.9e}", if local { "local" } else { "yarn" }, pos, err);
+            assert!(err < 2e-5, "local {local} pos {pos}: {err}");
+        }
+    }
+    Ok(())
 }

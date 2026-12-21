@@ -639,7 +639,7 @@ fn attn_prefill_matches_decode() {
         eprintln!("backend {bk}");
         // Long contexts give each split several 32-position chunks.
         for (pos0, t, nh, nkv, hd) in [(5, 100, 4, 2, 64), (5, 100, 4, 2, 128), (5, 100, 4, 2, 256), (5, 100, 16, 2, 256),
-                                       (5, 100, 8, 8, 128), (5, 100, 32, 8, 128), (2100, 3, 32, 8, 128), (2100, 3, 16, 2, 256), (1000, 3, 16, 2, 256), (0, 40, 24, 2, 256),
+                                       (1023, 3, 32, 4, 128), (5, 100, 8, 8, 128), (5, 100, 32, 8, 128), (2100, 3, 32, 8, 128), (2100, 3, 16, 2, 256), (1000, 3, 16, 2, 256), (0, 40, 24, 2, 256),
                                        (65536, 20, 2, 2, 64)] {
             let n = (pos0 + t) * nkv * hd;
             let (kf, vf) = (xs(n), xs(n + 5)[5..].to_vec());
@@ -3555,5 +3555,175 @@ fn mxfp4_scale_exponents_match_cpu() {
                 assert!(ok, "{bk} MXFP4 e={e} value {i}: GPU {g:e} ({:#x}), CPU {w:e} ({:#x})", g.to_bits(), w.to_bits());
             }
         }
+    }
+}
+
+#[test]
+fn mellum_896_partial_superblocks() {
+    for (bk, gpu) in common::backends_except(&[]) {
+        let gpu = &*gpu;
+        for ty in [GgmlType::Q5_0, GgmlType::Q8_0] {
+            if !ty.gpu(bk) { continue; }  // MXFP4, MXFP8: Vulkan only
+            for cols in [896] {
+                if cols % ty.block_elems() != 0 { continue; }
+                let (rows, nt, ne) = (42, 3, 4);  // ne experts of `rows` rows for moe_gemv (42: a partial 4-row warp)
+                let data = random_tensor(ty, ne * rows, cols, cols as u32 + ty as u32);
+                let all = Tensor { ty, cols, rows: ne * rows, data: &data, scale: 1.0 };
+                let t = Tensor { rows, data: &data[..ty.row_bytes(cols as u64) * rows], ..all };
+                // Raw bytes, as experts are uploaded.
+                let raw = |t: &Tensor| { let b = gpu.alloc(t.data.len()).unwrap(); gpu.htod(t.data, &b, 0).unwrap(); GpuTensor::new(t.ty, t.rows, t.cols, b) };
+                let (dt, dall) = (raw(&t), raw(&all));
+                let what = format!("{bk} {} cols {cols}", ty.name());
+                // dequant
+                let dq = gpu.zeros::<f32>(rows * cols).unwrap();
+                gpu.dequant(&dt, rows, dq.addr()).unwrap();
+                let mut want = vec![0f32; rows * cols];
+                for (r, out) in want.chunks_exact_mut(cols).enumerate() { t.row(r, out); }
+                assert_eq!(down::<f32>(gpu, &dq), want, "{what}: dequant");
+                // gemv, gemvn (nt inputs) and gemvq on quant_xq's x
+                let x = xs(nt * cols + 5)[5..].to_vec();
+                let dx = up(gpu, &x);
+                let want: Vec<Vec<f32>> = x.chunks(cols).map(|xt| { let mut y = vec![0f32; rows]; t.matvec(&as_seen(ty, xt), &mut y); y }).collect();
+                let check = |got: &[f32], t: usize, op: &str| {
+                    let e = rel_l2(got, &want[t]);
+                    assert!(e <= 1e-4, "{what}: {op} token {t} rel err {e}");
+                };
+                let dy = gpu.zeros::<f32>(nt * rows).unwrap();
+                gpu.gemv(&dt, dx.addr(), dy.addr()).unwrap();
+                check(&down::<f32>(gpu, &dy)[..rows], 0, "gemv");
+                gpu.gemvn(&dt, dx.addr(), cols, dy.addr(), rows, nt).unwrap();
+                let got = down::<f32>(gpu, &dy);
+                for k in 0..nt { check(&got[k * rows..(k + 1) * rows], k, "gemvn"); }
+                let xq = gpu.zeros::<u8>(nt * cols * 9 / 8).unwrap();
+                gpu.quant_xq(dx.addr(), cols, cols, nt, xq.addr()).unwrap();
+                let dz = gpu.zeros::<f32>(nt * rows).unwrap();
+                gpu.gemvq(&dt, dx.addr(), cols, if ty.block_elems() > 1 { xq.addr() } else { 0 }, dz.addr(), rows, nt).unwrap();
+                assert_eq!(down::<f32>(gpu, &dz), got, "{what}: gemvq on quant_xq vs gemvn");
+                // moe_gemv: expert ids [3, -1, 1], token k / 1
+                let ids = [3i32, -1, 1];
+                let di = up(gpu, &ids);
+                let dm = gpu.zeros::<f32>(3 * rows).unwrap();
+                gpu.moe_gemv(ty, rows, cols, dall.ptr, dall.bytes() / ne, di.addr(), 3, dx.addr(), cols, 1, dm.addr(), None, 0).unwrap();
+                let got = down::<f32>(gpu, &dm);
+                for (k, &e) in ids.iter().enumerate() {
+                    let g = &got[k * rows..(k + 1) * rows];
+                    if e < 0 { assert!(g.iter().all(|&v| v == 0.0), "{what}: skipped slot written"); continue; }
+                    let mut w = vec![0f32; rows];
+                    all.expert(e as usize, ne).matvec(&as_seen(ty, &x[k * cols..(k + 1) * cols]), &mut w);
+                    let err = rel_l2(g, &w);
+                    assert!(err <= 1e-4, "{what}: moe_gemv expert {e} rel err {err}");
+                }
+                // Prefill GEMM over 130 positions (a full and a partial tile), K in 64-deep steps.
+                let m = 130;
+                let xm = xs(m * cols);
+                let (dxm, dym) = (up(gpu, &xm), gpu.zeros::<f32>(m * rows).unwrap());
+                gpu.gemm_dense(&dt, m, dxm.addr(), cols, dym.addr(), rows, 0).unwrap();
+                let mut wr = vec![0f32; cols];
+                let mut want = vec![0f32; m * rows];
+                for r in 0..rows {
+                    t.row(r, &mut wr);
+                    for (i, xv) in xm.chunks(cols).enumerate() {
+                        want[i * rows + r] = if gpu.mmq(ty) && cols % 128 == 0 { wr.iter().zip(as_seen(ty, xv)).map(|(a, b)| a * b).sum() }
+                                             else { wr.iter().zip(xv).map(|(a, b)| f16_in(bk, *a) * f16_in(bk, *b)).sum() };
+                    }
+                }
+                let e = rel_l2(&down::<f32>(gpu, &dym), &want);
+                assert!(e <= 1e-4, "{what}: gemm rel err {e}");
+            }
+        }
+        // swiglu_q on rows of 640: the bytes quant_xq gives for swiglu's output.
+        let (n, rows) = (640, 3);
+        let (g, u) = (xs(rows * n), xs(rows * n + 9)[9..].to_vec());
+        let (dg, du, dg2) = (up(gpu, &g), up(gpu, &u), up(gpu, &g));
+        let (q1, q2) = (gpu.zeros::<u8>(rows * n * 9 / 8).unwrap(), gpu.zeros::<u8>(rows * n * 9 / 8).unwrap());
+        assert_eq!(gpu.swiglu_q(dg.addr(), du.addr(), n, rows, q1.addr()).unwrap(), q1.addr());
+        gpu.swiglu(dg2.addr(), du.addr(), rows * n).unwrap();
+        gpu.quant_xq(dg2.addr(), n, n, rows, q2.addr()).unwrap();
+        assert_eq!(down::<u8>(gpu, &q1), down::<u8>(gpu, &q2), "{bk}: swiglu_q of 640");
+    }
+}
+
+
+#[test]
+fn mellum_swa_boundary_matches_cpu() {
+    let (pos0, t, nh, nkv, hd, win) = (1023usize, 3usize, 32usize, 4usize, 128usize, 1024usize);
+    let n = (pos0 + t) * nkv * hd;
+    let (kf, vf, q, sink) = (xs(n), xs(n + 17)[17..].to_vec(), xs(t * nh * hd), [0.3f32; 32]);
+    for (bk, gpu) in common::backends() {
+        let g = &*gpu;
+        eprintln!("backend {bk}");
+        let (dk, dv) = (g.zeros::<u16>(n).unwrap(), g.zeros::<u16>(n).unwrap());
+        let store_step = up(g, &[0i32]);
+        g.kv_store(up(g, &kf).addr(), up(g, &vf).addr(), dk.addr(), dv.addr(), nkv * hd, pos0 + t, store_step.addr(), hd).unwrap();
+        let step = up(g, &[pos0 as i32]);
+        let (dq, dsink) = (up(g, &q), up(g, &sink));
+        let out = g.zeros::<f32>(t * nh * hd).unwrap();
+        g.attn_prefill_m(dq.addr(), dk.addr(), dv.addr(), 0, out.addr(), step.addr(), t, nh, nkv, hd,
+                         1.0 / (hd as f32).sqrt(), 0, 0, dsink.addr(), win).unwrap();
+        let k16: Vec<f32> = kf.iter().map(|&v| f16r(v)).collect();
+        let v16: Vec<f32> = vf.iter().map(|&v| f16r(v)).collect();
+        let scale = 1.0 / (hd as f32).sqrt();
+        let want: Vec<f32> = (0..t * nh).flat_map(|r| {
+            let (i, h) = (r / nh, r % nh);
+            let g = h / (nh / nkv);
+            let last = pos0 + i;
+            let first = (last + 1).saturating_sub(win);
+            let s: Vec<f32> = (first..=last).map(|p| {
+                (0..hd).map(|d| q[r * hd + d] * k16[(p * nkv + g) * hd + d]).sum::<f32>() * scale
+            }).chain([sink[h]]).collect();
+            let mx = s.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let e: Vec<f32> = s.iter().map(|v| (v - mx).exp()).collect();
+            let l: f32 = e.iter().sum();
+            (0..hd).map(|d| {
+                let acc: f32 = (first..=last).enumerate().map(|(j, p)| e[j] * v16[(p * nkv + g) * hd + d]).sum();
+                acc / l
+            }).collect::<Vec<f32>>()
+        }).collect();
+        let got = down::<f32>(g, &out);
+        let e = rel_l2(&got, &want);
+        eprintln!("attn_prefill sink+win nh {nh} nkv {nkv} hd {hd}: rel err {e:.2e}");
+        assert!(e <= 2e-3, "attn_prefill sink+win: rel err {e}");
+    }
+}
+
+
+#[test]
+fn mellum_router_topk_matches_cpu() {
+    let mut first: Option<(Vec<i32>, Vec<u32>)> = None;
+    for (bk, gpu) in common::backends() {
+        let gpu = &*gpu;
+        eprintln!("backend {bk}");
+        let (n, k, t) = (64, 8, 3);
+        // Token 1 has a tie between experts 7 and 60 (lower index first), token 2 a tie at the k-th place.
+        let mut x: Vec<f32> = xs(n * t).iter().map(|v| v * 4.0).collect();
+        x[n + 7] = 9.0; x[n + 60] = 9.0;
+        x[2 * n + 30] = 5.0; x[2 * n + 31] = 5.0; x[2 * n + 63] = 5.0;
+        let dx = up(gpu, &x);
+        let (dids, dw) = (gpu.zeros::<i32>(k * t).unwrap(), gpu.zeros::<f32>(k * t).unwrap());
+        gpu.router_topk(dx.addr(), n, k, 1.0, dids.addr(), dw.addr(), t, false).unwrap();
+        let (ids, w) = (down::<i32>(gpu, &dids), down::<f32>(gpu, &dw));
+        for r in 0..t {
+            let mut p = x[r * n..(r + 1) * n].to_vec();
+            rusting_strata::ops::softmax(&mut p);
+            let want = rusting_strata::ops::top_k(&p, k);
+            assert_eq!(ids[r * k..(r + 1) * k].iter().map(|&i| i as usize).collect::<Vec<_>>(), want, "token {r}");
+            let s: f32 = want.iter().map(|&i| p[i]).sum();
+            for (j, &i) in want.iter().enumerate() { assert!((w[r * k + j] - p[i] / s * 1.0).abs() < 1e-5, "token {r} {j}"); }
+        }
+        assert_eq!(ids[k..k + 2], [7, 60]);
+        let bits = (ids, w.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        // Measurement only (M2-T7): max |weight - CPU| and differing bits from the first backend.
+        let mut wmax = 0f32;
+        for r in 0..t {
+            let mut p = x[r * n..(r + 1) * n].to_vec();
+            rusting_strata::ops::softmax(&mut p);
+            let want = rusting_strata::ops::top_k(&p, k);
+            let s: f32 = want.iter().map(|&i| p[i]).sum();
+            for (j, &i) in want.iter().enumerate() { wmax = wmax.max((w[r * k + j] - p[i] / s * 1.0).abs()); }
+        }
+        let nd = first.as_ref().map_or(0, |f: &(Vec<i32>, Vec<u32>)| f.1.iter().zip(&bits.1).filter(|(a, b)| a != b).count());
+        eprintln!("op router_topk {bk} [n {n} k {k} t {t}]: max abs {wmax:.2e}, {nd} of {} differ from the first backend", bits.1.len());
+        // HIP's expf is ROCm's, not the same bits: the ids and the CPU check above only.
+        match &first { None => first = Some(bits), Some(f) => assert!(bk == "hip" || *f == bits, "{bk} differs from the first backend") }
     }
 }

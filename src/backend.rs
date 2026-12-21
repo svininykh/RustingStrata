@@ -490,6 +490,11 @@ pub trait Backend: Send {
     fn rope_neox(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
         self.rope_pairs(x, stride, heads, per, n_rot, step, base, 0, n_rot / 2)
     }
+    /// NeoX rotation using a device table of interleaved high/low f32 frequencies and the final gain.
+    fn rope_table(&self, _x: u64, _stride: usize, _heads: usize, _per: usize, _n_rot: usize, _step: u64, _fr: u64, _gain: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: prepared RoPE tables are unsupported", self.name())
+    }
+
     /// `rope_neox` of pairs `lo..hi` only.
     fn rope_pairs(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, base: f32, lo: usize, hi: usize) -> anyhow::Result<()>;
     /// One position per axis, stored as four [position, _] pairs.

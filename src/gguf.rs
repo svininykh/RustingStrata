@@ -1640,4 +1640,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod mellum;
+pub(crate) mod mellum;

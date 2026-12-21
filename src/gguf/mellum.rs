@@ -70,7 +70,7 @@ fn make_mellum_tiny(path: &Path) {
     write_gguf_file(path, &kv, count, &tensors).unwrap();
 }
 
-fn tiny(label: &str) -> Gguf {
+pub(crate) fn tiny(label: &str) -> Gguf {
     let path = std::env::temp_dir().join(format!("strata-mellum-{}-{label}.gguf", std::process::id()));
     make_mellum_tiny(&path);
     let g = Gguf::open(&path).unwrap();
