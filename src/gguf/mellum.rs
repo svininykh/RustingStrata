@@ -434,7 +434,7 @@ fn yarn_log_multiplier_policy() {
 }
 
 #[test]
-fn cpu_only_admission_and_discovery() {
+fn backend_admission_and_discovery() {
     use crate::config::{is_supported_arch, is_supported_arch_for, supports_gpu_arch};
     assert!(is_supported_arch("mellum"));
     assert!(!supports_gpu_arch("mellum"));
@@ -448,6 +448,9 @@ fn cpu_only_admission_and_discovery() {
     let g = tiny("admission");
     let cfg = ModelConfig::from_gguf(&g).unwrap();
     assert!(!cfg.supports_gpu());
+    assert!(cfg.ensure_gpu_supported_on("cuda").is_ok());
+    assert!(cfg.ensure_gpu_supported_on("hip").is_err());
+    assert!(cfg.ensure_gpu_supported_on("vulkan").is_err());
     let err = cfg.ensure_gpu_supported().unwrap_err();
     assert!(format!("{err:#}").contains("CPU execution"), "{err:#}");
 
@@ -465,5 +468,9 @@ fn cpu_only_admission_and_discovery() {
     let gpu_ids: Vec<String> = crate::serve::list_models_for(&dir, true).into_iter().map(|m| m.0).collect();
     assert_eq!(cpu_ids, ["mellum-tiny.gguf", "qwen3-tiny.gguf"]);
     assert_eq!(gpu_ids, ["qwen3-tiny.gguf"]);
+    for (backend, want) in [("cuda", &cpu_ids), ("hip", &gpu_ids), ("vulkan", &gpu_ids)] {
+        let ids: Vec<_> = crate::serve::list_models_on(&dir, Some(backend)).into_iter().map(|m| m.0).collect();
+        assert_eq!(&ids, want, "{backend}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1143,7 +1143,7 @@ impl<'a> GpuModel<'a> {
         let n = m.cfg.n_layer;
         if m.cfg.arch == "mellum" {
             ensure!(gpus.len() == 1 && start == 0 && ns == 1 && k == 0,
-                "Mellum Vulkan requires one device, one slot and no speculative decoding or RPC");
+                "Mellum GPU requires one device, one slot and no speculative decoding or RPC");
         }
         if gpus.len() == 1 {
             let g = gpus.into_iter().next().unwrap();
@@ -1202,16 +1202,14 @@ impl<'a> GpuModel<'a> {
     /// `load_part` with the verify snapshots of n-gram drafts on or off (`snap`) instead of `STRATA_SPEC_SNAP`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_part_snap(m: &'a Model<'a>, gpu: Box<dyn Backend>, ctx: usize, chunk: usize, vram_margin: usize, k: usize, range: std::ops::Range<usize>, ns: usize, auto: Option<(usize, usize)>, snap: bool) -> anyhow::Result<GpuModel<'a>> {
-        if m.cfg.arch == "mellum" { ensure!(gpu.name() == "vulkan", "experimental Mellum GPU execution requires Vulkan"); }
+        if m.cfg.arch == "mellum" { ensure!(matches!(gpu.name(), "vulkan" | "cuda"), "experimental Mellum GPU execution requires Vulkan or CUDA"); }
         else { m.cfg.ensure_gpu_supported()?; }
         if m.cfg.arch == "mellum" {
-            ensure!(range == (0..m.cfg.n_layer) && ns == 1 && k == 0 && !snap,
-                "Mellum Vulkan requires one device, one slot and no speculative decoding or RPC");
+            ensure!(range == (0..m.cfg.n_layer) && ns == 1 && k == 0 && !snap, "Mellum GPU requires one device, one slot and no speculative decoding or RPC");
             let hd = m.cfg.head_dim;
-            ensure!(ctx <= (1 << 24), "Mellum Vulkan prepared RoPE requires positions below 2^24");
-            ensure!(matches!(hd, 64 | 128 | 256), "unsupported Mellum Vulkan head dimension {hd}");
-            ensure!(!crate::cuda::llama_numerics() && gpu.kv_words(hd, hd) == hd && gpu.kv_words_v(hd, hd) == hd,
-                "Mellum Vulkan requires ordinary numerics and F16 KV");
+            ensure!(gpu.name() != "vulkan" || ctx <= (1 << 24), "Mellum Vulkan prepared RoPE requires positions below 2^24");
+            ensure!(matches!(hd, 64 | 128 | 256), "unsupported Mellum GPU head dimension {hd}");
+            ensure!(!crate::cuda::llama_numerics() && gpu.kv_words(hd, hd) == hd && gpu.kv_words_v(hd, hd) == hd, "Mellum GPU requires ordinary numerics and F16 KV");
         }
         ensure!((1..=255).contains(&ns), "--parallel {ns}: 1 to 255 slots");
         if m.cfg.arch == "minicpm5_moe" {
@@ -1724,9 +1722,16 @@ impl<'a> GpuModel<'a> {
         let mellum_rope = if let Some(tables) = &m.mellum_rope {
             let upload = |swa| -> anyhow::Result<_> {
                 let table = tables.for_layer(swa);
-                let split: Vec<f32> = table.frequencies().iter().flat_map(|&f| { let hi = f as f32; [hi, (f - hi as f64) as f32] }).collect();
-                let buf = gpu.zeros::<f32>(split.len())?;
-                gpu.put(&split, &buf, 0)?;
+                let buf = if gpu.name() == "cuda" {
+                    let buf = gpu.zeros::<f64>(table.frequencies().len())?;
+                    gpu.put(table.frequencies(), &buf, 0)?;
+                    buf
+                } else {
+                    let split: Vec<f32> = table.frequencies().iter().flat_map(|&f| { let hi = f as f32; [hi, (f - hi as f64) as f32] }).collect();
+                    let buf = gpu.zeros::<f32>(split.len())?;
+                    gpu.put(&split, &buf, 0)?;
+                    buf
+                };
                 Ok((buf, table.gain()))
             };
             Some([upload(false)?, upload(true)?])
@@ -2572,7 +2577,7 @@ impl<'a> GpuModel<'a> {
     /// the logits if asked (else empty: greedy rows copy back only the token). Each forward is graphed by its slots
     /// and attention regimes, so keep the rows in slot order.
     pub fn step_rows(&mut self, rows: &[(usize, u32, bool)]) -> anyhow::Result<Vec<(u32, Vec<f32>)>> {
-        ensure!(self.mellum_rope.is_none(), "Mellum Vulkan requires single-slot decoding");
+        ensure!(self.mellum_rope.is_none(), "Mellum GPU requires single-slot decoding");
         let (nt, nvoc) = (rows.len(), self.m.cfg.n_vocab);
         ensure!((1..=step_rows_max()).contains(&nt) && self.mtp.is_none(), "step_rows: {nt} rows");
         ensure!(rows.iter().all(|r| !self.windowed(r.0)), "step_rows: a slot with a sliding K/V window");

@@ -1033,7 +1033,7 @@ impl Gpu {
         // Per family: the largest static usage, dynamic opt-in and carveout seen, logged once after the load.
         let mut smem: BTreeMap<&'static str, (usize, Option<usize>, Option<i32>)> = BTreeMap::new();
         let carveout_mode = carveout_mode();
-        for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
+        for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["rope_table".to_string(), "nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
@@ -2346,6 +2346,13 @@ impl Backend for Gpu {
 
     fn l2_norm(&self, x: u64, n: usize, per: usize, stride: usize, rows: usize, eps: f32) -> anyhow::Result<()> {
         launch!(self, "l2_norm", cfg((rows as u32, 1), 128, 0), x, n as i32, per as i32, stride as i32, eps);
+        Ok(())
+    }
+
+    fn rope_table(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, fr: u64, gain: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(per > 0 && heads % per == 0 && n_rot > 0 && n_rot <= stride && n_rot % 2 == 0 && n_rot <= 2048,
+            "invalid CUDA RoPE geometry: {heads} heads, {per} per token, {n_rot} of {stride} dimensions");
+        launch!(self, "rope_table", cfg(((heads / per) as u32, 1), (n_rot / 2) as u32, 0), x, stride as i32, per as i32, step, fr, gain);
         Ok(())
     }
 

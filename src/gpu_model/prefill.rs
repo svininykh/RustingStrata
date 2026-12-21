@@ -684,7 +684,7 @@ impl GpuModel<'_> {
 
     fn prefill_slots_run(&mut self, jobs: &[(usize, u64, &[u32], usize, usize)], between: &mut dyn FnMut(&mut Self) -> anyhow::Result<()>)
         -> anyhow::Result<Vec<(Vec<f32>, usize)>> {
-        anyhow::ensure!(self.mellum_rope.is_none(), "Mellum Vulkan requires single-slot execution");
+        anyhow::ensure!(self.mellum_rope.is_none(), "Mellum GPU requires single-slot execution");
         use crate::backend::ATT_SPLITS;
         let (cap, max) = (self.batch_cap(), self.bt.as_ref().map_or(0, |b| b.rows));
         anyhow::ensure!((1..=cap).contains(&jobs.len()), "prefill_slots: {} prompts, {cap} at most", jobs.len());
@@ -1701,7 +1701,7 @@ impl GpuModel<'_> {
     /// every row is stored before attention reads it, and a row reads up to its own position). `all`: an answer for
     /// every row; else only for the rows that ask for logits (a prompt's last row), in row order.
     fn batch_rows(&mut self, rows: &[(usize, u32, bool)], all: bool) -> anyhow::Result<Vec<(u32, Vec<f32>)>> {
-        anyhow::ensure!(self.mellum_rope.is_none(), "Mellum Vulkan requires single-slot execution");
+        anyhow::ensure!(self.mellum_rope.is_none(), "Mellum GPU requires single-slot execution");
         let t = rows.len();
         // ponytail: the attention-only branch below has no dense rotation; no such file exists yet (Bonsai has GDN).
         anyhow::ensure!(!self.bt.as_ref().is_some_and(|b| b.dense) || !self.m.cfg.hadamard.as_ref().is_some_and(|r| r.dense), "step_batch: dense Hadamard needs recurrent layers");
