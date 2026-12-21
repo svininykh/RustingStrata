@@ -719,4 +719,3 @@ MATRIX ty=TQK7 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_d
 ok
 
 test result: ok. 57 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 151.58s
-

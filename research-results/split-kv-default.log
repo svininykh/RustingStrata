@@ -3,12 +3,12 @@
      Running tests/vulkan_split_kv.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/d9eb53f55c20f7cc/out/vulkan_split_kv-d9eb53f55c20f7cc)
 
 running 5 tests
-test vulkan_inkling_turbo3_hd64 ... 
+test vulkan_inkling_turbo3_hd64 ...
 thread 'vulkan_inkling_turbo3_hd64' (116404) panicked at tests/vulkan_split_kv.rs:31:23:
 --kv turbo* is not ready on Vulkan yet; use the CUDA backend or --kv q8/q4/q5
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 FAILED
-test vulkan_inkling_turbo_hd64 ... 
+test vulkan_inkling_turbo_hd64 ...
 thread 'vulkan_inkling_turbo_hd64' (116405) panicked at tests/vulkan_split_kv.rs:31:23:
 --kv turbo* is not ready on Vulkan yet; use the CUDA backend or --kv q8/q4/q5
 FAILED
@@ -29,7 +29,7 @@ test vulkan_turbo4_matches_cpu_and_f16 ... [15:52:06] vulkan device 0: Intel(R) 
 thread 'vulkan_turbo4_matches_cpu_and_f16' (116415) panicked at tests/vulkan_split_kv.rs:31:23:
 --kv turbo* is not ready on Vulkan yet; use the CUDA backend or --kv q8/q4/q5
 FAILED
-test vulkan_turbo_k_tile_prefill ... 
+test vulkan_turbo_k_tile_prefill ...
 thread 'vulkan_turbo_k_tile_prefill' (116418) panicked at tests/vulkan_split_kv.rs:31:23:
 --kv turbo* is not ready on Vulkan yet; use the CUDA backend or --kv q8/q4/q5
 FAILED
