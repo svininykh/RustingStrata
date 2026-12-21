@@ -811,6 +811,7 @@ pub struct GpuModel<'a> {
     step_buf: Buf,
     /// [RoPE position, seq] for the current token when the RoPE position differs from the KV row (image prompts).
     rope_buf: Buf,
+    mellum_rope: Option<[(Buf, f32); 2]>,
     /// RoPE position minus KV row for the next token (0 for text-only).
     pub rope_offset: i32,
     /// Set during an image token's `step_embed`: its M-RoPE positions [t, y, x, z] are in `mrope_buf`.
@@ -1100,6 +1101,10 @@ impl<'a> GpuModel<'a> {
         ensure!(vram_margin.len() == gpus.len(), "{} VRAM margin(s) for {} device(s)", vram_margin.len(), gpus.len());
         ensure!(split.is_none_or(|s| s.len() == gpus.len()), "{} layer share(s) for {} device(s)", split.map_or(0, |s| s.len()), gpus.len());
         let n = m.cfg.n_layer;
+        if m.cfg.arch == "mellum" {
+            ensure!(gpus.len() == 1 && start == 0 && ns == 1 && k == 0,
+                "Mellum CUDA requires one device, one slot and no speculative decoding or RPC");
+        }
         if gpus.len() == 1 {
             let g = gpus.into_iter().next().unwrap();
             let margin = vram_margin[0];
@@ -1157,7 +1162,15 @@ impl<'a> GpuModel<'a> {
     /// `load_part` with the verify snapshots of n-gram drafts on or off (`snap`) instead of `STRATA_SPEC_SNAP`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_part_snap(m: &'a Model<'a>, gpu: Box<dyn Backend>, ctx: usize, chunk: usize, vram_margin: usize, k: usize, range: std::ops::Range<usize>, ns: usize, auto: Option<(usize, usize)>, snap: bool) -> anyhow::Result<GpuModel<'a>> {
-        m.cfg.ensure_gpu_supported()?;
+        m.cfg.ensure_gpu_supported_on(gpu.name())?;
+        if m.cfg.arch == "mellum" {
+            ensure!(range == (0..m.cfg.n_layer) && ns == 1 && k == 0 && !snap,
+                "Mellum CUDA requires one device, one slot and no speculative decoding or RPC");
+            let hd = m.cfg.head_dim;
+            ensure!(matches!(hd, 64 | 128 | 256), "unsupported Mellum CUDA head dimension {hd}");
+            ensure!(!crate::cuda::llama_numerics() && gpu.kv_words(hd, hd) == hd && gpu.kv_words_v(hd, hd) == hd,
+                "Mellum CUDA requires ordinary numerics and F16 KV");
+        }
         ensure!((1..=255).contains(&ns), "--parallel {ns}: 1 to 255 slots");
         if m.cfg.arch == "minicpm5_moe" {
             ensure!(gpu.name() == "cuda", "MiniCPM5 GPU execution currently requires CUDA");
@@ -1666,6 +1679,15 @@ impl<'a> GpuModel<'a> {
         let amax = gpu.zeros::<i32>(TMAX)?;
         let (slots, step_buf) = (gpu.zeros::<i32>(TMAX * ke)?, gpu.zeros::<i32>(2 * TMAX)?);
         let rope_buf = gpu.zeros::<i32>(2 * TMAX)?;
+        let mellum_rope = if let Some(tables) = &m.mellum_rope {
+            let upload = |swa| -> anyhow::Result<_> {
+                let table = tables.for_layer(swa);
+                let buf = gpu.zeros::<f64>(table.frequencies().len())?;
+                gpu.put(table.frequencies(), &buf, 0)?;
+                Ok((buf, table.gain()))
+            };
+            Some([upload(false)?, upload(true)?])
+        } else { None };
         let gpu_mrope = gpu.zeros::<i32>(8)?;
         let pf_min = chunk.min(ctx);
         let pf_slab_rest = prefill::Scratch::slab_bytes(m, pf_min);
@@ -1986,7 +2008,7 @@ impl<'a> GpuModel<'a> {
         let pf_auto = pf.is_some().then_some(PfAuto { min: pf_min, max: pf_max }).filter(|_| auto.is_some() && pf_arena.is_some());
         let _ = &mut ext_draft;
         crate::weights::trim_working_set();
-        Ok(GpuModel { m, gpu, layers, output_norm, output_hc, output, ple_ring, qsa, ple_prev: [-1, -1], saved_ple_prev: [-1, -1], ple_undo: ([-1, -1], vec![]), bufs, x, worker, logits, amax, ids, slots, step_buf, rope_buf, rope_offset: 0, hada, mrope: false, mrope_buf: gpu_mrope, pf_mrope: None, pf_mrope_buf: None, ctx, pos: 0, saved, saved_pos: 0, saved_ids: vec![], reply_base: vec![], reply_mark: 0, reply_kept: false, sys: None, parked: vec![], owner: 0, saved_owner: 0, sys_owner: 0, cache_ram: 0, cache, adapt_every, adapt_swaps, keep_decode_set, hits: 0, misses: 0, tokens: 0, mailbox_writes: Default::default(), mailbox_reads: Default::default(), pids, dense_pf, host_exp, hc_defer: Default::default(), hc_pend: Default::default(), hc_cnt, cpu_time: Duration::ZERO, handoff_route_scratch: Default::default(), handoff_cpu_y: Default::default(), resumed: Default::default(), lora_applied: Default::default(), lora_down, lora_tmp, lora_host, lora_host_deltas: lora_host || std::env::var_os("STRATA_LORA_HOST").is_some(), drafts: (0, 0), split_time: Default::default(), k, nsnap, short: 32, pf, pf_auto, pf_arena, prompt_cache_path: None, bt, mtp, dflash, ext_draft, ext_draft_pend: Vec::new(), drafts_off: None, mhc_ones, graph_tag: 0, ngram: None, first: range.start, next: None, rpc: Vec::new(), vram_margin,
+        Ok(GpuModel { m, gpu, layers, output_norm, output_hc, output, ple_ring, qsa, ple_prev: [-1, -1], saved_ple_prev: [-1, -1], ple_undo: ([-1, -1], vec![]), bufs, x, worker, logits, amax, ids, slots, step_buf, rope_buf, mellum_rope, rope_offset: 0, hada, mrope: false, mrope_buf: gpu_mrope, pf_mrope: None, pf_mrope_buf: None, ctx, pos: 0, saved, saved_pos: 0, saved_ids: vec![], reply_base: vec![], reply_mark: 0, reply_kept: false, sys: None, parked: vec![], owner: 0, saved_owner: 0, sys_owner: 0, cache_ram: 0, cache, adapt_every, adapt_swaps, keep_decode_set, hits: 0, misses: 0, tokens: 0, mailbox_writes: Default::default(), mailbox_reads: Default::default(), pids, dense_pf, host_exp, hc_defer: Default::default(), hc_pend: Default::default(), hc_cnt, cpu_time: Duration::ZERO, handoff_route_scratch: Default::default(), handoff_cpu_y: Default::default(), resumed: Default::default(), lora_applied: Default::default(), lora_down, lora_tmp, lora_host, lora_host_deltas: lora_host || std::env::var_os("STRATA_LORA_HOST").is_some(), drafts: (0, 0), split_time: Default::default(), k, nsnap, short: 32, pf, pf_auto, pf_arena, prompt_cache_path: None, bt, mtp, dflash, ext_draft, ext_draft_pend: Vec::new(), drafts_off: None, mhc_ones, graph_tag: 0, ngram: None, first: range.start, next: None, rpc: Vec::new(), vram_margin,
                       cur: 0, seqs, kv_cap: if grow { vec![kv0; ns] } else { vec![] }, kv0,
                       kv_win: if grow { vec![0; ns] } else { vec![] }, kv_drop: if grow { vec![0; ns] } else { vec![] },
                       kv_window_on: std::env::var_os("STRATA_KV_WINDOW").is_some_and(|v| v != "0"), rows: vec![], row_keys: HashMap::new(), row_tokens: 0, cpu_frac: 0.5, cpu_unsampled: 0, kv_stage, hand: Vec::new() })
@@ -2507,6 +2529,7 @@ impl<'a> GpuModel<'a> {
     /// the logits if asked (else empty: greedy rows copy back only the token). Each forward is graphed by its slots
     /// and attention regimes, so keep the rows in slot order.
     pub fn step_rows(&mut self, rows: &[(usize, u32, bool)]) -> anyhow::Result<Vec<(u32, Vec<f32>)>> {
+        ensure!(self.mellum_rope.is_none(), "Mellum CUDA requires single-slot decoding");
         let (nt, nvoc) = (rows.len(), self.m.cfg.n_vocab);
         ensure!((1..=step_rows_max()).contains(&nt) && self.mtp.is_none(), "step_rows: {nt} rows");
         ensure!(rows.iter().all(|r| !self.windowed(r.0)), "step_rows: a slot with a sliding K/V window");
@@ -3813,9 +3836,19 @@ impl<'a> GpuModel<'a> {
         self.qsa.as_ref().is_some_and(|b| n >= self.gpu.qsa_par_min().max(4 * (b.top + 1)))
     }
 
+    /// Rotate one layer's heads using absolute positions written to rope_buf.
+    fn rope_layer(&self, il: usize, x: u64, stride: usize, nt: usize, per: usize, pos: u64) -> anyhow::Result<()> {
+        let c = &self.m.cfg;
+        if let Some(tables) = &self.mellum_rope {
+            let (buf, gain) = &tables[usize::from(c.swa[il])];
+            return self.gpu.rope_table(x, stride, nt * per, per, c.n_rot, pos, buf.addr(), *gain);
+        }
+        self.gpu.rope_neox(x, stride, nt * per, per, c.n_rot, pos, c.rope_base)
+    }
+
     // Explicit handoff submits a route and waits on the host during the forward.
     fn forward_graph_allowed(&self) -> bool {
-        !self.lora_host && !(self.worker.is_some() && !self.expert_fast_path() && self.gpu.moe_explicit_handoff())
+        self.mellum_rope.is_none() && !self.lora_host && !(self.worker.is_some() && !self.expert_fast_path() && self.gpu.moe_explicit_handoff())
     }
 
     /// Run the forward of `nt` tokens as a recorded graph (graph key `nt` and the attention regime), recorded on first use.
@@ -5363,7 +5396,7 @@ impl<'a> GpuModel<'a> {
                         mv(o, rot("att", nh * hd, 0)?, nh * hd, "mix", ne)?;
                     } else {
                     // The fused kernel turns by `step`, a row under a window: there RoPE takes the positions in `rope`.
-                    if use_rope && self.rope_offset == 0 && !self.mrope && kw == 0 {
+                    if use_rope && self.mellum_rope.is_none() && self.rope_offset == 0 && !self.mrope && kw == 0 {
                         g.batch(&mut || g.rms_norm_rope_qk(p("qg"), qs, qn.ptr, p("q"), nt * nh, nh, p("kraw"), kn.ptr, p("k"), nt * nkv, nkv,
                                                            hd, eps, c.n_rot, step, c.rope_base, p("v"), kc[self.cur].addr(), vc[self.cur].addr()))?;
                     } else {
@@ -5380,8 +5413,8 @@ impl<'a> GpuModel<'a> {
                                     return g.rope_mrope(p("k"), hd, nt * nkv, nkv, c.n_rot, self.mrope_buf.addr(), c.rope_base, sec);
                                 }
                                 let rope = if self.mrope { self.mrope_buf.addr() } else { rope };
-                                g.rope_neox(p("q"), hd, nt * nh, nh, c.n_rot, rope, c.rope_base)?;
-                                g.rope_neox(p("k"), hd, nt * nkv, nkv, c.n_rot, rope, c.rope_base)?;
+                                self.rope_layer(il, p("q"), hd, nt, nh, rope)?;
+                                self.rope_layer(il, p("k"), hd, nt, nkv, rope)?;
                                 Ok(())
                             })?;
                         }

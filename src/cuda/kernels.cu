@@ -3210,12 +3210,7 @@ extern "C" __global__ void l2_norm(float* x, int n, int per, int stride, float e
 
 // grid = tokens (each rotates its per heads), block = n_rot / 2. NEOX pairs (i, i + n_rot/2), only lo <= i < hi (M-RoPE
 // rotates each section of pairs by its own position). Token t sits at position step[0] + t.
-extern "C" __global__ void rope_neox(float* x, int stride, int per, int n_rot, const int* step, float base, int lo, int hi) {
-    int pos = step[0] + blockIdx.x;
-    int i = threadIdx.x, half = n_rot / 2;
-    if (i < lo || i >= hi) return;
-    double theta = (double)pos * pow((double)base, -2.0 * i / n_rot);  // f64 is slow: once per token, not per head
-    float s = (float)sin(theta), c = (float)cos(theta);
+__device__ __forceinline__ void rope_neox_rotate(float* x, int stride, int per, int half, int i, float s, float c) {
     for (int hd = 0; hd < per; hd++) {
         float* h = x + (size_t)(blockIdx.x * per + hd) * stride;
         float a = h[i], b = h[i + half];
@@ -3223,6 +3218,23 @@ extern "C" __global__ void rope_neox(float* x, int stride, int per, int n_rot, c
         h[i + half] = a * s + b * c;
     }
 }
+
+extern "C" __global__ void rope_neox(float* x, int stride, int per, int n_rot, const int* step, float base, int lo, int hi) {
+    int pos = step[0] + blockIdx.x;
+    int i = threadIdx.x, half = n_rot / 2;
+    if (i < lo || i >= hi) return;
+    double theta = (double)pos * pow((double)base, -2.0 * i / n_rot);  // f64 is slow: once per token, not per head
+    rope_neox_rotate(x, stride, per, half, i, (float)sin(theta), (float)cos(theta));
+}
+
+#if !STRATA_HIP
+// Same position and pair layout as rope_neox, with a model-owned frequency table.
+extern "C" __global__ void rope_table(float* x, int stride, int per, const int* step, const double* fr, float gain) {
+    int pos = step[0] + blockIdx.x, i = threadIdx.x;
+    double theta = (double)pos * fr[i];
+    rope_neox_rotate(x, stride, per, blockDim.x, i, gain * (float)sin(theta), gain * (float)cos(theta));
+}
+#endif
 
 #if !STRATA_HIP
 // Nano's four index heads share each 128-wide key. One warp scores a
