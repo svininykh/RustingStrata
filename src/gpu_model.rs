@@ -5860,6 +5860,95 @@ mod tests {
     use crate::model::Model;
 
     #[test]
+    #[ignore = "requires a physical CUDA device and NVRTC"]
+    fn mellum_cuda_model_parity() -> anyhow::Result<()> {
+        use crate::model::{LayerState, State};
+        use crate::ops::{argmax, top_k};
+
+        let g = crate::gguf::mellum::tiny("cuda-parity");
+        let model = Model::load(&g)?;
+        let gpu = Box::new(crate::cuda::Gpu::new(0)?);
+        let mut gm = GpuModel::load(&model, gpu, 128, 32, 0, 0)?;
+        assert_eq!(gm.gpu.name(), "cuda");
+        assert!(!gm.forward_graph_allowed());
+        assert!(gm.pf_chunk() > 0);
+        gm.short = 0;
+        eprintln!("Mellum Tiny on {}: CPU F32 KV, CUDA F16 KV, chunk {}", gm.gpu.device(), gm.pf_chunk());
+
+        let ids: Vec<_> = (0..36).map(|i| (i * 17 + 3) % 256).collect();
+        let mut cpu = State::new(&model.cfg);
+        let mut references = Vec::new();
+        let mut sequential = Vec::new();
+        let compare = |label: &str, prefix: usize, want: &[f32], got: &[f32]| {
+            assert_eq!(got.len(), want.len());
+            assert!(got.iter().all(|x| x.is_finite()));
+            let errors = want.iter().zip(got).map(|(&x, &y)| (x - y).abs());
+            let max_error = errors.clone().fold(0.0f32, f32::max);
+            let mean_error = errors.sum::<f32>() / want.len() as f32;
+            let top = top_k(want, 6);
+            let got_top = top_k(got, 5);
+            let overlap = top[..5].iter().filter(|id| got_top.contains(id)).count();
+            eprintln!("{label} prefix={prefix} max={max_error:.3e} mean={mean_error:.3e} top5={overlap}/5 greedy={}/{}",
+                argmax(want), argmax(got));
+            // Provisional fixture bounds for half-precision prefill arithmetic and KV rounding.
+            assert!(max_error < 1e-3 && mean_error < 2e-4, "{label}, prefix {prefix}");
+            if want[top[0]] - want[top[1]] > 2.0 * max_error { assert_eq!(argmax(want), argmax(got)); }
+            if want[top[4]] - want[top[5]] > 2.0 * max_error { assert_eq!(overlap, 5); }
+        };
+        for &token in &ids {
+            let reference = model.step(&mut cpu, token);
+            let actual = gm.step(token)?;
+            compare("CPU vs CUDA decode", cpu.pos, &reference, &actual);
+            references.push(reference);
+            sequential.push(actual);
+        }
+        gm.reset()?;
+        let logits = gm.prefill(&ids[..35])?;
+        compare("CPU vs CUDA prefill", 35, &references[34], &logits);
+        compare("CUDA sequential vs prefill", 35, &sequential[34], &logits);
+        let logits = gm.step(ids[35])?;
+        compare("CPU vs CUDA prefill then decode", 36, &references[35], &logits);
+        compare("CUDA sequential vs prefill then decode", 36, &sequential[35], &logits);
+        for (il, (layer, cpu_layer)) in gm.layers.iter().zip(&cpu.layers).enumerate() {
+            let super::Mixer::Attn { kc, vc, .. } = &layer.mixer else { unreachable!() };
+            let LayerState::Attn { k, v, .. } = cpu_layer else { unreachable!() };
+            for (name, buffer, reference) in [("K", &kc[gm.cur], k), ("V", &vc[gm.cur], v)] {
+                let actual = gm.gpu.get::<u16>(buffer, 0, reference.len())?;
+                let mut max_error = 0.0f32;
+                for (bits, &want) in actual.into_iter().zip(reference) {
+                    let got = half::f16::from_bits(bits).to_f32();
+                    assert!(got.is_finite());
+                    max_error = max_error.max((got - want).abs());
+                }
+                eprintln!("layer {il} swa={} {name} max abs error {max_error:.3e}", model.cfg.swa[il]);
+                assert!(max_error < 0.015, "layer {il} {name} differs"); // Normalized values are order one.
+            }
+        }
+
+        let n = model.cfg.n_expert;
+        let k = model.cfg.n_expert_used;
+        let scores = gm.gpu.zeros::<f32>(n)?;
+        let ids = gm.gpu.zeros::<i32>(k)?;
+        let weights = gm.gpu.zeros::<f32>(k)?;
+        for logits in [(0..n).map(|i| i as f32 / 4.0).collect::<Vec<_>>(), vec![0.0; n]] {
+            let mut probs = logits.clone();
+            crate::ops::softmax(&mut probs);
+            let want = top_k(&probs, k);
+            let sum = want.iter().map(|&i| probs[i]).sum::<f32>();
+            gm.gpu.put(&logits, &scores, 0)?;
+            gm.gpu.router_topk(scores.addr(), n, k, 1.0, ids.addr(), weights.addr(), 1, false)?;
+            let selected = gm.gpu.get::<i32>(&ids, 0, k)?;
+            let weights_out = gm.gpu.get::<f32>(&weights, 0, k)?;
+            eprintln!("router ids={selected:?} weights={weights_out:?}");
+            for ((actual, weight), expected) in selected.into_iter().zip(weights_out).zip(want) {
+                assert_eq!(actual as usize, expected); // Equal scores select the lower expert ID.
+                assert!((weight - probs[expected] / sum).abs() < 2e-6);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dflash_shortens_after_misses_and_recovers_within_cap() {
         let (mut block, mut streak) = (8, 0);
         for (accepted, expected) in [(0, 3), (2, 3), (0, 3), (0, 1), (1, 1), (0, 1), (1, 1), (1, 3)] {
