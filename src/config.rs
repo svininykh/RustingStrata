@@ -384,7 +384,7 @@ pub fn supports_gpu_arch(name: &str) -> bool {
 
 /// Whether `name` is supported on a specific GPU backend.
 pub fn supports_gpu_arch_on(name: &str, backend: &str) -> bool {
-    supports_gpu_arch(name) || (name == "mellum" && backend == "cuda")
+    supports_gpu_arch(name) || (name == "mellum" && matches!(backend, "cuda" | "vulkan"))
 }
 
 /// Whether `name` is supported for the requested execution mode (`gpu == true` requires GPU support).
@@ -719,7 +719,7 @@ impl ModelConfig {
     }
     pub fn ensure_gpu_supported_on(&self, backend: &str) -> anyhow::Result<()> {
         ensure!(supports_gpu_arch_on(&self.arch, backend),
-            "{} GPU execution is unsupported on {backend}; Mellum GPU execution requires CUDA", self.arch);
+            "{} GPU execution is unsupported on {backend}; Mellum GPU execution requires CUDA or Vulkan", self.arch);
         Ok(())
     }
     /// Layer `il` uses the MoE FFN (dense-lead architectures start with `n_dense` dense layers).

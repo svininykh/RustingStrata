@@ -1,0 +1,14 @@
+[22:31:18] listening on http://127.0.0.1:18765/ (models folder: /home/svininykh-av/.local/share/rusting_strata/models)
+[22:31:18] loading /tmp/rs-mellum-vk02-tiny-cli.gguf
+[22:31:18] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+[22:31:18] note: not calibrated on this machine, the defaults are used. Run `rustingstrata calibrate --model /tmp/rs-mellum-vk02-tiny-cli.gguf` once to tune them.
+[22:31:18] GPU memory: 0 MB for weights and state (KV 0 MB for 256 tokens, prefill 2 MB); plus 32 of 32 experts on the GPU in 2 MB
+[22:31:18] settings: ctx 256, kv f16, chunk 16 (flag), mtp 0 (default), short 32 (default), threads 2 (flag), cache-ram 4096 MB
+[22:31:18] warm-up: context full (256 tokens; raise --ctx)
+[22:31:18] warm-up: 512 tokens in 0.0 s
+[22:31:18] reading 2 MB of rs-mellum-vk02-tiny-cli.gguf into the page cache in the background (deferred)
+[22:31:18] loaded rs-mellum-vk02-tiny-cli
+[22:31:33] request 0: POST /v1/chat/completions key=open model=rs-mellum-vk02-tiny-cli prompt=63 tok stream=false tools=0
+[22:31:33] sampling: temp=0 think_temp=None answer_temp=None top_k=0 top_p=1 min_p=0 presence=0 frequency=0 repeat=1/64 dry=0/1.75/2
+[22:31:33] prefill: 329.6 tok/s, 33 tok
+[22:31:33] done: key=open model=rs-mellum-vk02-tiny-cli prompt=63 tok (0 cached) -> 2 tok in 0.00 s, decode 415.7 tok/s, prefill 334.9 tok/s, expert hit rate 100.0%, finish=length

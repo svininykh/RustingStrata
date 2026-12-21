@@ -1,0 +1,9 @@
+[22:30:15] reading 2 MB of rs-mellum-vk02-tiny-cli.gguf into the page cache in the background
+[22:30:15] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+[22:30:15] note: not calibrated on this machine, the defaults are used. Run `rustingstrata calibrate --model /tmp/rs-mellum-vk02-tiny-cli.gguf` once to tune them.
+[22:30:27] GPU memory: 0 MB for weights and state (KV 0 MB for 64 tokens, prefill 2 MB); plus 32 of 32 experts on the GPU in 2 MB
+[22:30:27] settings: ctx 64, kv f16, chunk 16 (flag), mtp 0 (default), short 32 (default), threads 2 (flag), cache-ram 4096 MB
+Ma
+[22:30:27] prompt 5 tok 120.73 tok/s | gen 2 tok 149.42 tok/s
+[22:30:27] experts on the CPU: 0.0% of the gen time
+[22:30:27] expert hit rate 100.0% (0 misses), cache swaps 0

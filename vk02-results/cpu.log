@@ -1,0 +1,34 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.13s
+     Running unittests src/lib.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/b33f6649293bc661/out/rusting_strata-b33f6649293bc661)
+
+running 14 tests
+test gguf::mellum::cpu_logits ... [22:26:01] reading 2 MB of strata-mellum-21-logits.gguf into the page cache in the background
+Mellum-Tiny fast=false max absolute logit error=7.624e-7
+Mellum-Tiny fast=true max absolute logit error=4.132e-7
+ok
+test gguf::mellum::cpu_only_admission_and_discovery ... [22:26:02] reading 2 MB of strata-mellum-21-admission.gguf into the page cache in the background
+ok
+test gguf::mellum::instruct_chat ... ok
+test gguf::mellum::layer_rope_and_windows ... [22:26:02] reading 2 MB of strata-mellum-21-windows.gguf into the page cache in the background
+ok
+test gguf::mellum::malformed_metadata ... [22:26:02] reading 2 MB of strata-mellum-21-metadata.gguf into the page cache in the background
+ok
+test gguf::mellum::malformed_shapes ... [22:26:02] reading 2 MB of strata-mellum-21-shapes.gguf into the page cache in the background
+ok
+test gguf::mellum::prepared_rope_matches_reference ... [22:26:02] reading 2 MB of strata-mellum-21-prepared-rope.gguf into the page cache in the background
+ok
+test gguf::mellum::production_headers ... [22:26:02] reading 2 MB of strata-mellum-21-production.gguf into the page cache in the background
+ok
+test gguf::mellum::reproducible ... ok
+test gguf::mellum::tiny_layout ... [22:26:02] reading 2 MB of strata-mellum-21-layout.gguf into the page cache in the background
+ok
+test gguf::mellum::tokenizer_reference ... [22:26:02] reading 2 MB of strata-mellum-21-bpe.gguf into the page cache in the background
+ok
+test gguf::mellum::top_two_softmax ... [22:26:02] reading 2 MB of strata-mellum-21-routing.gguf into the page cache in the background
+ok
+test gguf::mellum::yarn_log_multiplier_policy ... [22:26:02] reading 2 MB of strata-mellum-21-yarn-log-mul.gguf into the page cache in the background
+ok
+test gguf::mellum::yarn_scalar_fixtures ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 519 filtered out; finished in 0.97s
+

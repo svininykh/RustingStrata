@@ -87,3 +87,7 @@ The results justify continued integration research but do not authorize a conclu
 ## Subsequent integration
 
 The later direct-`GpuModel` Vulkan integration and its Mellum-Tiny physical-device results supersede the earlier statements that the shader was not wired or model parity had not run. See [research-results/README.md](research-results/README.md) for exact commands, results, limitations, and saved logs. Standard CLI admission remains CPU-only; this remains an experimental isolated worktree.
+
+## VK-02 continuation
+
+Current-upstream Vulkan integration, six partial-residency Tiny runs, shader reproducibility and CLI smoke tests are documented in [vk02-results/README.md](vk02-results/README.md). Production parity and physical CUDA validation remain open.

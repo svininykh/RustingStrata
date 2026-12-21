@@ -1,0 +1,18 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.15s
+     Running unittests src/lib.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/b33f6649293bc661/out/rusting_strata-b33f6649293bc661)
+
+running 10 tests
+test vulkan::tests::buffer_size_covers_partial_words ... ok
+test vulkan::tests::device_local_heaps_single_heap_card_unchanged ... ok
+test vulkan::tests::device_local_heaps_skips_the_small_bar_window ... ok
+test vulkan::tests::device_local_heaps_sums_all_heaps_when_vram_is_split_around_the_bar_aperture ... ok
+test vulkan::tests::drm_free_reads_the_matching_cards_sysfs_counters ... ok
+test vulkan::tests::fixed_subgroup_without_size_requests ... ok
+test vulkan::tests::igpu_heaps_combines_vram_and_gtt_without_duplicates_or_uncached ... ok
+test vulkan::tests::mem_type_ok_serves_host_allocations_from_device_local_types_on_an_intel_uma_igpu ... ok
+test vulkan::tests::topk_rows_shared_memory_fits_16kb ... ok
+test vulkan::tests::vulkan_topk_rows_matches_cpu ... [22:25:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 523 filtered out; finished in 0.28s
+

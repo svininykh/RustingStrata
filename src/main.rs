@@ -979,12 +979,12 @@ impl Engine {
         let use_gpu = check_runner_admission(&m.cfg, self.gpu, self.cpu_fallback, kind)?;
         if use_gpu && m.cfg.arch == "mellum" {
             anyhow::ensure!(self.device.len() == 1 && self.parallel <= 1 && self.rpc.is_empty(),
-                "Mellum CUDA requires one device and one slot without RPC");
+                "Mellum GPU requires one device and one slot without RPC");
             anyhow::ensure!(!self.llama_numerics && !rusting_strata::cuda::llama_numerics()
                 && effective_kv(&self.kv, self.k.as_deref(), self.v.as_deref())? == ("f16".into(), "f16".into()),
-                "Mellum CUDA requires ordinary numerics and F16 KV");
+                "Mellum GPU requires ordinary numerics and F16 KV");
             anyhow::ensure!(self.mtp() == 0 && self.aux_model_path().is_none() && !self.ngram_config()?.is_enabled(),
-                "Mellum CUDA does not support speculative decoding");
+                "Mellum GPU does not support speculative decoding");
         }
         if let Some(cap) = self.ram_cap() {
             let used = m.ram_estimate() as u64;
@@ -6345,9 +6345,9 @@ fn model_name(file: &str) -> String {
     serve::shard(file).map_or(file.strip_suffix(".gguf").unwrap_or(file), |(stem, _)| stem).to_string()
 }
 
-/// Automatic Mellum selection tries CUDA. CPU fallback remains the caller's policy.
-fn runner_backend<'a>(cfg: &rusting_strata::config::ModelConfig, backend: Option<&'a str>) -> Option<&'a str> {
-    backend.or((cfg.arch == "mellum").then_some("cuda"))
+/// Require explicit backend selection for experimental Mellum GPU execution.
+fn runner_backend<'a>(_cfg: &rusting_strata::config::ModelConfig, backend: Option<&'a str>) -> Option<&'a str> {
+    backend
 }
 
 /// Decide admission before opening the backend, preflighting pipelines or contacting RPC workers.
@@ -7648,14 +7648,15 @@ mod preset_tests {
             beta_fast: 32.0, beta_slow: 1.0, attention_factor: 1.2772589,
         });
         let cfg = &mellum_model.cfg;
-        assert_eq!(super::runner_backend(cfg, None), Some("cuda"));
+        assert_eq!(super::runner_backend(cfg, None), None);
         assert_eq!(super::runner_backend(cfg, Some("vulkan")), Some("vulkan"));
         assert!(!super::check_runner_admission(cfg, false, false, None).unwrap());
         assert!(super::check_runner_admission(cfg, true, false, Some("cuda")).unwrap());
-        for backend in ["hip", "vulkan"] {
+        assert!(super::check_runner_admission(cfg, true, false, Some("vulkan")).unwrap());
+        for backend in ["hip"] {
             assert!(!super::check_runner_admission(cfg, true, true, Some(backend)).unwrap());
             let err = super::check_runner_admission(cfg, true, false, Some(backend)).unwrap_err();
-            assert!(format!("{err:#}").contains("requires CUDA"), "{err:#}");
+            assert!(format!("{err:#}").contains("requires CUDA or Vulkan"), "{err:#}");
         }
 
         // Explicit GPU request with an invalid backend and RPC worker must fail at admission,
@@ -7666,7 +7667,7 @@ mod preset_tests {
         ]).unwrap().cmd else { panic!() };
         assert!(engine.gpu && !engine.cpu_fallback);
         let err = engine.runner(&mellum_model, &p).err().expect("explicit Mellum GPU request must fail");
-        assert!(format!("{err:#}").contains("requires CUDA"), "expected Mellum admission error before backend open, got: {err:#}");
+        assert!(format!("{err:#}").contains("requires CUDA or Vulkan"), "expected Mellum admission error before backend open, got: {err:#}");
 
         // Explicit CPU request (without `--gpu`) is admitted and constructs a CPU runner.
         engine.gpu = false;

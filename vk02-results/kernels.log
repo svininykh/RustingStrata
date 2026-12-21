@@ -1,0 +1,722 @@
+   Compiling rusting_strata v1.8.8 (/tmp/rustingstrata-mellum-vulkan-dev)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1m 19s
+     Running tests/kernels.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/17cc7a73fcb99fcd/out/kernels-17cc7a73fcb99fcd)
+
+running 62 tests
+test argmax_rows_matches_ops_argmax ... SKIP: cuda (filtered)
+[22:27:34] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test attn_decode_bandwidth ... ignored
+test attn_decode_sink_and_window_match_cpu ... SKIP: cuda (filtered)
+[22:27:34] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+attn_decode sink+win nh 4 nkv 1 hd 64 gq_min 2048: rel err 1.22e-7
+attn_decode sink+win nh 4 nkv 1 hd 64 gq_min 0: rel err 1.22e-7
+ok
+test attn_prefill_extreme_first_key ... SKIP: cuda (filtered)
+[22:27:34] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test attn_prefill_matches_decode ... SKIP: cuda (filtered)
+[22:27:34] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+attn_decode pos 5 nh 4 nkv 2 hd 64 gq_min 2048: rel err vs CPU 9.80e-8, 0 of 25600 differ from the first backend
+attn_prefill_64 nh 4 nkv 2 gq_min 2048: rel err vs decode 2.22e-7
+attn_decode pos 5 nh 4 nkv 2 hd 64 gq_min 0: rel err vs CPU 9.80e-8, 0 of 25600 differ from the first backend
+attn_prefill_64 nh 4 nkv 2 gq_min 0: rel err vs decode 2.22e-7
+attn_decode pos 5 nh 4 nkv 2 hd 128 gq_min 2048: rel err vs CPU 1.03e-7, 0 of 51200 differ from the first backend
+attn_prefill_128 nh 4 nkv 2 gq_min 2048: rel err vs decode 2.48e-7
+attn_decode pos 5 nh 4 nkv 2 hd 128 gq_min 0: rel err vs CPU 1.03e-7, 0 of 51200 differ from the first backend
+attn_prefill_128 nh 4 nkv 2 gq_min 0: rel err vs decode 2.48e-7
+attn_decode pos 5 nh 4 nkv 2 hd 256 gq_min 2048: rel err vs CPU 1.00e-7, 0 of 102400 differ from the first backend
+attn_prefill_256 nh 4 nkv 2 gq_min 2048: rel err vs decode 1.98e-7
+attn_decode pos 5 nh 4 nkv 2 hd 256 gq_min 0: rel err vs CPU 1.00e-7, 0 of 102400 differ from the first backend
+attn_prefill_256 nh 4 nkv 2 gq_min 0: rel err vs decode 1.98e-7
+attn_decode pos 5 nh 16 nkv 2 hd 256 gq_min 2048: rel err vs CPU 1.01e-7, 0 of 409600 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 2048: rel err vs decode 1.82e-7
+attn_decode pos 5 nh 16 nkv 2 hd 256 gq_min 0: rel err vs CPU 1.01e-7, 0 of 409600 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 0: rel err vs decode 1.82e-7
+attn_decode pos 1023 nh 32 nkv 4 hd 128 gq_min 2048: rel err vs CPU 1.15e-7, 0 of 12288 differ from the first backend
+attn_prefill_128 nh 32 nkv 4 gq_min 2048: rel err vs decode 7.49e-7
+attn_decode pos 1023 nh 32 nkv 4 hd 128 gq_min 0: rel err vs CPU 1.32e-7, 0 of 12288 differ from the first backend
+attn_prefill_128 nh 32 nkv 4 gq_min 0: rel err vs decode 7.49e-7
+attn_decode pos 5 nh 8 nkv 8 hd 128 gq_min 2048: rel err vs CPU 1.06e-7, 0 of 102400 differ from the first backend
+attn_prefill_128 nh 8 nkv 8 gq_min 2048: rel err vs decode 2.69e-7
+attn_decode pos 5 nh 8 nkv 8 hd 128 gq_min 0: rel err vs CPU 1.06e-7, 0 of 102400 differ from the first backend
+attn_prefill_128 nh 8 nkv 8 gq_min 0: rel err vs decode 2.69e-7
+attn_decode pos 5 nh 32 nkv 8 hd 128 gq_min 2048: rel err vs CPU 1.00e-7, 0 of 409600 differ from the first backend
+attn_prefill_128 nh 32 nkv 8 gq_min 2048: rel err vs decode 2.25e-7
+attn_decode pos 5 nh 32 nkv 8 hd 128 gq_min 0: rel err vs CPU 1.00e-7, 0 of 409600 differ from the first backend
+attn_prefill_128 nh 32 nkv 8 gq_min 0: rel err vs decode 2.25e-7
+attn_decode pos 2100 nh 32 nkv 8 hd 128 gq_min 2048: rel err vs CPU 1.37e-7, 0 of 12288 differ from the first backend
+attn_prefill_128 nh 32 nkv 8 gq_min 2048: rel err vs decode 1.37e-6
+attn_decode pos 2100 nh 32 nkv 8 hd 128 gq_min 0: rel err vs CPU 1.37e-7, 0 of 12288 differ from the first backend
+attn_prefill_128 nh 32 nkv 8 gq_min 0: rel err vs decode 1.37e-6
+attn_decode pos 2100 nh 16 nkv 2 hd 256 gq_min 2048: rel err vs CPU 1.28e-7, 0 of 12288 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 2048: rel err vs decode 7.65e-7
+attn_decode pos 2100 nh 16 nkv 2 hd 256 gq_min 0: rel err vs CPU 1.28e-7, 0 of 12288 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 0: rel err vs decode 7.65e-7
+attn_decode pos 1000 nh 16 nkv 2 hd 256 gq_min 2048: rel err vs CPU 1.08e-7, 0 of 12288 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 2048: rel err vs decode 4.24e-7
+attn_decode pos 1000 nh 16 nkv 2 hd 256 gq_min 0: rel err vs CPU 1.33e-7, 0 of 12288 differ from the first backend
+attn_prefill_256 nh 16 nkv 2 gq_min 0: rel err vs decode 4.50e-7
+attn_decode pos 0 nh 24 nkv 2 hd 256 gq_min 2048: rel err vs CPU 8.95e-8, 0 of 245760 differ from the first backend
+attn_prefill_256 nh 24 nkv 2 gq_min 2048: rel err vs decode 1.25e-7
+attn_decode pos 0 nh 24 nkv 2 hd 256 gq_min 0: rel err vs CPU 8.95e-8, 0 of 245760 differ from the first backend
+attn_prefill_256 nh 24 nkv 2 gq_min 0: rel err vs decode 1.25e-7
+attn_decode pos 65536 nh 2 nkv 2 hd 64 gq_min 2048: rel err vs CPU 2.65e-7, 0 of 2560 differ from the first backend
+attn_prefill_64 nh 2 nkv 2 gq_min 2048: rel err vs decode 8.70e-5
+attn_decode pos 65536 nh 2 nkv 2 hd 64 gq_min 0: rel err vs CPU 2.65e-7, 0 of 2560 differ from the first backend
+attn_prefill_64 nh 2 nkv 2 gq_min 0: rel err vs decode 8.70e-5
+ok
+test attn_prefill_qsa_mask_all_ones_matches_unmasked ... SKIP: cuda (filtered)
+[22:27:47] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test attn_prefill_qsa_tile_skip_matches_full_sweep ... SKIP: cuda (filtered)
+[22:27:47] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test attn_prefill_sink_and_window_match_cpu ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+attn_prefill sink+win nh 4 nkv 1 hd 64: rel err 7.71e-8
+ok
+test conv_seq_matches_steps ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op conv_seq vulkan [T 10 ch 96 kw 4]: 0 of 960 differ from the first backend
+ok
+test conv_silu_l2_matches_l2_norm ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op conv_l2_norm vulkan [ch 424 kw 4]: 0 of 424 differ from the first backend
+ok
+test deltanet_chunk_matches_steps ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+deltanet ilv false chunk vs steps: out 0.00e0, state 0.00e0, snapshots 0.00e0
+deltanet ilv false vs CPU: out 2.86e-7, state 2.74e-7; differ from the first backend: out 0 of 18944, state 0 of 65536; steps: out 0, state 0
+deltanet ilv true chunk vs steps: out 0.00e0, state 0.00e0, snapshots 0.00e0
+deltanet ilv true vs CPU: out 2.93e-7, state 2.75e-7; differ from the first backend: out 0 of 18944, state 0 of 65536; steps: out 0, state 0
+ok
+test deltanet_gates_match_ssm_gates ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test dequant_and_gemv_match_reference_for_every_type ... SKIP: model file missing
+ok
+test elementwise_ops_match_cpu ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op swiglu vulkan [n 1000, not a block multiple]: rel err vs CPU 5.64e-9, 0 of 1000 differ from the first backend
+op add vulkan [n 1000, not a block multiple]: rel err vs CPU 7.91e-9, 0 of 1000 differ from the first backend
+ok
+test f16_weight_uploads_as_f32 ... SKIP: cuda (filtered)
+[22:27:48] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+vulkan: gemm_dense rel err 6.92e-7
+ok
+test gemm_expert_throughput ... ignored
+test gemm_matches_reference_for_every_type ... SKIP: model file missing
+ok
+test gemm_throughput ... ignored
+test gemv_bandwidth ... ignored
+test gemv_byte_budget_matches_issue ... ok
+test gemv_partial_superblocks_and_q2_0 ... SKIP: cuda (filtered)
+[22:27:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test gemvn_matches_gemv ... SKIP: model file missing
+ok
+test gemvq2_silu_matches_gemvq2_then_hc_silu ... SKIP: model file missing
+ok
+test hadamard_matches_matrix_product ... SKIP: cuda (filtered)
+[22:29:16] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+hadamard vulkan block 128 permuted: rel err 5.37e-8
+hadamard vulkan block 128: rel err 5.31e-8
+hadamard in place with swiglu vulkan block 128: rel err 2.15e-7
+hadamard vulkan block 4096 permuted: rel err 5.66e-8
+hadamard vulkan block 4096: rel err 1.04e-8
+hadamard in place with swiglu vulkan block 4096: rel err 1.14e-6
+ok
+test hc_and_ple_kernels_match_reference ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test hc_fused_kernels_match_unfused_bits ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test hc_up_mix_q_matches_gemv_then_hc_mix_q ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+SKIP: vulkan has no hc_up_mix_q
+ok
+test idx_score_matches_cpu ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test ink_kernels_match_reference ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test ink_pos_kernels_match_fixed_pos ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test ink_prefill_and_batch_match_decode ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test int8_gemm_dense_matches_reference ... SKIP: cuda (filtered)
+[22:29:17] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test lora_rows_matches_host ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+SKIP: vulkan has no lora_rows
+ok
+test mellum_896_partial_superblocks ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test mellum_router_topk_matches_cpu ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op router_topk vulkan [n 64 k 8 t 3]: max abs 2.98e-8, 0 of 24 differ from the first backend
+ok
+test mellum_swa_boundary_matches_cpu ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+attn_prefill sink+win nh 32 nkv 4 hd 128: rel err 4.89e-7
+ok
+test minicpm5_cuda_router_and_gate_match_cpu ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test moe_combine_seq_matches_cpu ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+op moe_combine vulkan [shared false]: rel err vs CPU 3.71e-8, 0 of 1500 differ from the first backend
+op moe_combine vulkan [shared true]: rel err vs CPU 4.45e-8, 0 of 1500 differ from the first backend
+ok
+test moe_combine_ungated_shared_multitoken ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test moe_gemv_selects_experts ... SKIP: model file missing
+ok
+test moe_mailbox_round_trip ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+unanswered: Ok(()) after 0.20 s
+ok
+test moe_mailbox_stress_10k ... ignored
+test mxfp4_scale_exponents_match_cpu ... SKIP: cuda (filtered)
+[22:29:49] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test norm_rope_and_gate_ops_match_cpu ... SKIP: cuda (filtered)
+[22:29:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op rms_norm vulkan [2048 x 3 rows]: rel err vs CPU 4.30e-7, 0 of 6144 differ from the first backend
+op l2_norm vulkan [128 x 2 per token, 3 tokens]: rel err vs CPU 5.89e-9, 0 of 900 differ from the first backend
+op rope_neox vulkan [hd 128, 64 rotated, pos 30000]: rel err vs CPU 2.52e-8, 0 of 768 differ from the first backend
+op norm_gate vulkan [4 heads of 128]: rel err vs CPU 5.58e-8, 0 of 512 differ from the first backend
+op ssm_gates vulkan [beta, 3 tokens of 5 heads]: rel err vs CPU 4.16e-8, 0 of 15 differ from the first backend
+op ssm_gates_g vulkan [g, 3 tokens of 5 heads]: rel err vs CPU 2.24e-12, 0 of 15 differ from the first backend
+op conv vulkan [ch 300 kw 4, 2 steps]: rel err vs CPU 5.74e-8, 0 of 300 differ from the first backend
+op conv_state vulkan [ch 300 kw 4, 2 steps]: rel err vs CPU 0.00e0, 0 of 900 differ from the first backend
+ok
+test ple_conv_tiled_matches_whole_bits ... SKIP: cuda (filtered)
+[22:29:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test q6_k_rows_off_a_word_match_reference ... SKIP: cuda (filtered)
+[22:29:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test q6k_repack_is_bit_identical ... SKIP: cuda (filtered)
+[22:29:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+SKIP: no HIP backend with the int8 GEMM
+ok
+test qsa_chunk_kernels_match_per_row_kernels ... SKIP: cuda (filtered)
+[22:29:50] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test qsa_parallel_select_matches_single_block ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test qsa_selection_orders_tied_blocks ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test random_tensor_scales_are_finite ... ok
+test rms_norm_q_matches_quant_xq ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test router_topk_matches_ops_top_k ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+op router_topk vulkan [n 256 k 8 t 3]: max abs 1.19e-7, 0 of 24 differ from the first backend
+ok
+test router_topk_sigmoid_matches_cpu ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+backend vulkan
+ok
+test same_x_inside_batch_falls_back_when_x_is_not_quantized ... SKIP: model file missing
+ok
+test situ_q_and_softcap_match_reference ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test small_batch_gemm_matches_tile_gemm ... SKIP: model file missing
+ok
+test ssm_gates_match_across_backends ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test swiglu_q2_matches_two_swiglu_q ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test tensor_scale_applies_to_all_gpu_ops ... SKIP: cuda (filtered)
+[22:29:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+ok
+test topk_rows_matches_host ... SKIP: cuda (filtered)
+[22:29:52] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+SKIP: hip (filtered)
+vulkan topk_rows (4x143038, k=16): BIT-EXACT
+vulkan topk_rows (3x12, k=12): BIT-EXACT
+vulkan topk_rows (2x1024, k=16): BIT-EXACT
+vulkan topk_rows (2x4096, k=24): BIT-EXACT
+ok
+test vulkan_type_matrix ... [22:29:53] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+[22:29:53] vulkan: preflight gemm_f_mm [0, 0, 1024, 1140916224, 5]: 27660 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 1, 32]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 1, 256]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 2, 32]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 2, 256]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 3, 32]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 3, 256]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 4, 32]: 0 bytes
+[22:29:53] vulkan: preflight gemv_f [0, 0, 1024, 1140916224, 5, 4, 256]: 0 bytes
+[22:29:53] vulkan: preflight moe_gemv_f [0, 0, 1024, 1140916224, 5]: 0 bytes
+[22:29:53] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=F32 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:29:54] vulkan: preflight gemmi_mm [0, 1, 512, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 1, 512, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 1, 512, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 1, 512, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 1, 512, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 1, 512, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 1, 512, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 1, 512, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 1, 512, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 1, 512, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=F16 dequant=unsupported gemv=unsupported gemvn=unsupported gemvq=unsupported moe_gemv=unsupported gemm_dense=unsupported gemm=unsupported smem=36352 note=no F16 shader path; loader uploads it as F32
+[22:29:54] vulkan: preflight gemmi_mm [0, 2, 144, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 2, 144, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 2, 144, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 2, 144, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 2, 144, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 2, 144, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 2, 144, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 2, 144, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 2, 144, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 2, 144, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.0 ms
+MATRIX ty=Q4_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 3, 160, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 3, 160, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 3, 160, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 3, 160, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 3, 160, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 3, 160, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 3, 160, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 3, 160, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 3, 160, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 3, 160, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q4_1 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 6, 176, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 6, 176, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 6, 176, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 6, 176, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 6, 176, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 6, 176, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 6, 176, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 6, 176, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 6, 176, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 6, 176, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q5_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 7, 192, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 7, 192, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 7, 192, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 7, 192, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 7, 192, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 7, 192, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 7, 192, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 7, 192, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 7, 192, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 7, 192, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q5_1 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 8, 272, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 8, 272, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 8, 272, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 8, 272, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 8, 272, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 8, 272, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 8, 272, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 8, 272, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 8, 272, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 8, 272, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q8_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 10, 84, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 10, 84, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 10, 84, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 10, 84, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 10, 84, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 10, 84, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 10, 84, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 10, 84, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 10, 84, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 10, 84, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q2_K dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 11, 110, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 11, 110, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 11, 110, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 11, 110, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 11, 110, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 11, 110, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 11, 110, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 11, 110, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 11, 110, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 11, 110, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.2 ms
+MATRIX ty=Q3_K dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 12, 144, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 12, 144, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 12, 144, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 12, 144, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 12, 144, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 12, 144, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 12, 144, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 12, 144, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 12, 144, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 12, 144, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q4_K dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 13, 176, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 13, 176, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 13, 176, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 13, 176, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 13, 176, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 13, 176, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 13, 176, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 13, 176, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 13, 176, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 13, 176, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q5_K dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 14, 210, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 14, 210, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 14, 210, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 14, 210, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 14, 210, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 14, 210, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 14, 210, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 14, 210, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 14, 210, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 14, 210, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q6_K dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:54] vulkan: preflight gemmi_mm [0, 16, 66, 1140916224, 5]: 36352 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 16, 66, 1140916224, 5, 1]: 48 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 16, 66, 1140916224, 5, 2]: 80 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 16, 66, 1140916224, 5, 3]: 112 bytes
+[22:29:54] vulkan: preflight gemv_q [0, 16, 66, 1140916224, 5, 4]: 144 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 16, 66, 1140916224, 5, 1]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 16, 66, 1140916224, 5, 4]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 16, 66, 1140916224, 5, 8]: 96 bytes
+[22:29:54] vulkan: preflight moe_gemv_q [0, 16, 66, 1140916224, 5, 17]: 96 bytes
+[22:29:54] vulkan: preflight dequant [0, 16, 66, 1140916224, 5]: 0 bytes
+[22:29:54] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ2_XXS dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:55] vulkan: preflight gemm_f_mm [0, 17, 74, 1140916224, 5]: 27660 bytes
+[22:29:55] vulkan: preflight gemmi_mm [0, 17, 74, 1140916224, 5]: 36352 bytes
+[22:29:55] vulkan: preflight gemv_q [0, 17, 74, 1140916224, 5, 1]: 48 bytes
+[22:29:55] vulkan: preflight gemv_q [0, 17, 74, 1140916224, 5, 2]: 80 bytes
+[22:29:55] vulkan: preflight gemv_q [0, 17, 74, 1140916224, 5, 3]: 112 bytes
+[22:29:55] vulkan: preflight gemv_q [0, 17, 74, 1140916224, 5, 4]: 144 bytes
+[22:29:55] vulkan: preflight moe_gemv_q [0, 17, 74, 1140916224, 5, 1]: 96 bytes
+[22:29:55] vulkan: preflight moe_gemv_q [0, 17, 74, 1140916224, 5, 4]: 96 bytes
+[22:29:55] vulkan: preflight moe_gemv_q [0, 17, 74, 1140916224, 5, 8]: 96 bytes
+[22:29:55] vulkan: preflight moe_gemv_q [0, 17, 74, 1140916224, 5, 17]: 96 bytes
+[22:29:55] vulkan: preflight dequant [0, 17, 74, 1140916224, 5]: 0 bytes
+[22:29:55] vulkan: shared-memory preflight: 11 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ2_XS dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:29:56] vulkan: preflight gemmi_mm [0, 18, 98, 1140916224, 5]: 36352 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 18, 98, 1140916224, 5, 1]: 1068 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 18, 98, 1140916224, 5, 2]: 1100 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 18, 98, 1140916224, 5, 3]: 1132 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 18, 98, 1140916224, 5, 4]: 1164 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 18, 98, 1140916224, 5, 1]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 18, 98, 1140916224, 5, 4]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 18, 98, 1140916224, 5, 8]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 18, 98, 1140916224, 5, 17]: 1116 bytes
+[22:29:56] vulkan: preflight dequant [0, 18, 98, 1140916224, 5]: 0 bytes
+[22:29:56] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ3_XXS dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:56] vulkan: preflight gemmi_mm [0, 19, 50, 1140916224, 5]: 36352 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 19, 50, 1140916224, 5, 1]: 48 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 19, 50, 1140916224, 5, 2]: 80 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 19, 50, 1140916224, 5, 3]: 112 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 19, 50, 1140916224, 5, 4]: 144 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 19, 50, 1140916224, 5, 1]: 96 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 19, 50, 1140916224, 5, 4]: 96 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 19, 50, 1140916224, 5, 8]: 96 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 19, 50, 1140916224, 5, 17]: 96 bytes
+[22:29:56] vulkan: preflight dequant [0, 19, 50, 1140916224, 5]: 0 bytes
+[22:29:56] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ1_S dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:56] vulkan: preflight gemmi_mm [0, 20, 144, 1140916224, 5]: 36352 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 20, 144, 1140916224, 5, 1]: 1068 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 20, 144, 1140916224, 5, 2]: 1100 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 20, 144, 1140916224, 5, 3]: 1132 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 20, 144, 1140916224, 5, 4]: 1164 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 20, 144, 1140916224, 5, 1]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 20, 144, 1140916224, 5, 4]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 20, 144, 1140916224, 5, 8]: 1116 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 20, 144, 1140916224, 5, 17]: 1116 bytes
+[22:29:56] vulkan: preflight dequant [0, 20, 144, 1140916224, 5]: 0 bytes
+[22:29:56] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ4_NL dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:56] vulkan: preflight gemmi_mm [0, 21, 110, 1140916224, 5]: 36352 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 21, 110, 1140916224, 5, 1]: 2092 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 21, 110, 1140916224, 5, 2]: 2124 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 21, 110, 1140916224, 5, 3]: 2156 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 21, 110, 1140916224, 5, 4]: 2188 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 21, 110, 1140916224, 5, 1]: 2140 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 21, 110, 1140916224, 5, 4]: 2140 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 21, 110, 1140916224, 5, 8]: 2140 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 21, 110, 1140916224, 5, 17]: 2140 bytes
+[22:29:56] vulkan: preflight dequant [0, 21, 110, 1140916224, 5]: 0 bytes
+[22:29:56] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ3_S dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:56] vulkan: preflight gemm_f_mm [0, 22, 82, 1140916224, 5]: 35844 bytes
+[22:29:56] vulkan: preflight gemmi_mm [0, 22, 82, 1140916224, 5]: 36352 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 22, 82, 1140916224, 5, 1]: 8232 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 22, 82, 1140916224, 5, 2]: 8264 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 22, 82, 1140916224, 5, 3]: 8296 bytes
+[22:29:56] vulkan: preflight gemv_q [0, 22, 82, 1140916224, 5, 4]: 8328 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 22, 82, 1140916224, 5, 1]: 8280 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 22, 82, 1140916224, 5, 4]: 8280 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 22, 82, 1140916224, 5, 8]: 8280 bytes
+[22:29:56] vulkan: preflight moe_gemv_q [0, 22, 82, 1140916224, 5, 17]: 8280 bytes
+[22:29:56] vulkan: preflight dequant [0, 22, 82, 1140916224, 5]: 0 bytes
+[22:29:56] vulkan: shared-memory preflight: 11 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ2_S dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:29:57] vulkan: preflight gemmi_mm [0, 23, 136, 1140916224, 5]: 36352 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 23, 136, 1140916224, 5, 1]: 1068 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 23, 136, 1140916224, 5, 2]: 1100 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 23, 136, 1140916224, 5, 3]: 1132 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 23, 136, 1140916224, 5, 4]: 1164 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 23, 136, 1140916224, 5, 1]: 1116 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 23, 136, 1140916224, 5, 4]: 1116 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 23, 136, 1140916224, 5, 8]: 1116 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 23, 136, 1140916224, 5, 17]: 1116 bytes
+[22:29:57] vulkan: preflight dequant [0, 23, 136, 1140916224, 5]: 0 bytes
+[22:29:57] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ4_XS dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:57] vulkan: preflight gemmi_mm [0, 29, 56, 1140916224, 5]: 36352 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 29, 56, 1140916224, 5, 1]: 48 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 29, 56, 1140916224, 5, 2]: 80 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 29, 56, 1140916224, 5, 3]: 112 bytes
+[22:29:57] vulkan: preflight gemv_q [0, 29, 56, 1140916224, 5, 4]: 144 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 29, 56, 1140916224, 5, 1]: 96 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 29, 56, 1140916224, 5, 4]: 96 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 29, 56, 1140916224, 5, 8]: 96 bytes
+[22:29:57] vulkan: preflight moe_gemv_q [0, 29, 56, 1140916224, 5, 17]: 96 bytes
+[22:29:57] vulkan: preflight dequant [0, 29, 56, 1140916224, 5]: 0 bytes
+[22:29:57] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=IQ1_M dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:57] vulkan: preflight gemm_f_mm [0, 30, 512, 1140916224, 5]: 27660 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 1, 32]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 1, 256]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 2, 32]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 2, 256]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 3, 32]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 3, 256]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 4, 32]: 0 bytes
+[22:29:57] vulkan: preflight gemv_f [0, 30, 512, 1140916224, 5, 4, 256]: 0 bytes
+[22:29:57] vulkan: preflight moe_gemv_f [0, 30, 512, 1140916224, 5]: 0 bytes
+[22:29:57] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=BF16 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:29:59] vulkan: preflight gemmi_mm [0, 34, 54, 1140916224, 5]: 36352 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 34, 54, 1140916224, 5, 1]: 48 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 34, 54, 1140916224, 5, 2]: 80 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 34, 54, 1140916224, 5, 3]: 112 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 34, 54, 1140916224, 5, 4]: 144 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 34, 54, 1140916224, 5, 1]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 34, 54, 1140916224, 5, 4]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 34, 54, 1140916224, 5, 8]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 34, 54, 1140916224, 5, 17]: 96 bytes
+[22:29:59] vulkan: preflight dequant [0, 34, 54, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=TQ1_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:59] vulkan: preflight gemmi_mm [0, 35, 66, 1140916224, 5]: 36352 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 35, 66, 1140916224, 5, 1]: 48 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 35, 66, 1140916224, 5, 2]: 80 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 35, 66, 1140916224, 5, 3]: 112 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 35, 66, 1140916224, 5, 4]: 144 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 35, 66, 1140916224, 5, 1]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 35, 66, 1140916224, 5, 4]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 35, 66, 1140916224, 5, 8]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 35, 66, 1140916224, 5, 17]: 96 bytes
+[22:29:59] vulkan: preflight dequant [0, 35, 66, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=TQ2_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:59] vulkan: preflight gemmi_mm [0, 39, 136, 1140916224, 5]: 36352 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 39, 136, 1140916224, 5, 1]: 48 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 39, 136, 1140916224, 5, 2]: 80 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 39, 136, 1140916224, 5, 3]: 112 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 39, 136, 1140916224, 5, 4]: 144 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 39, 136, 1140916224, 5, 1]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 39, 136, 1140916224, 5, 4]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 39, 136, 1140916224, 5, 8]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 39, 136, 1140916224, 5, 17]: 96 bytes
+[22:29:59] vulkan: preflight dequant [0, 39, 136, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=MXFP4 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:59] vulkan: preflight gemmi_mm [0, 40, 144, 1140916224, 5]: 36352 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 40, 144, 1140916224, 5, 1]: 1068 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 40, 144, 1140916224, 5, 2]: 1100 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 40, 144, 1140916224, 5, 3]: 1132 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 40, 144, 1140916224, 5, 4]: 1164 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 40, 144, 1140916224, 5, 1]: 1116 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 40, 144, 1140916224, 5, 4]: 1116 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 40, 144, 1140916224, 5, 8]: 1116 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 40, 144, 1140916224, 5, 17]: 1116 bytes
+[22:29:59] vulkan: preflight dequant [0, 40, 144, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=NVFP4 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:59] vulkan: preflight gemmi_mm [0, 42, 72, 1140916224, 5]: 36352 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 42, 72, 1140916224, 5, 1]: 48 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 42, 72, 1140916224, 5, 2]: 80 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 42, 72, 1140916224, 5, 3]: 112 bytes
+[22:29:59] vulkan: preflight gemv_q [0, 42, 72, 1140916224, 5, 4]: 144 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 42, 72, 1140916224, 5, 1]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 42, 72, 1140916224, 5, 4]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 42, 72, 1140916224, 5, 8]: 96 bytes
+[22:29:59] vulkan: preflight moe_gemv_q [0, 42, 72, 1140916224, 5, 17]: 96 bytes
+[22:29:59] vulkan: preflight dequant [0, 42, 72, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=Q2_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:29:59] vulkan: preflight gemm_f_mm [0, 43, 256, 1140916224, 5]: 27660 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 1, 32]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 1, 256]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 2, 32]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 2, 256]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 3, 32]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 3, 256]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 4, 32]: 0 bytes
+[22:29:59] vulkan: preflight gemv_f [0, 43, 256, 1140916224, 5, 4, 256]: 0 bytes
+[22:29:59] vulkan: preflight moe_gemv_f [0, 43, 256, 1140916224, 5]: 0 bytes
+[22:29:59] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=F8_E4M3 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:30:00] vulkan: preflight gemm_f_mm [0, 141, 264, 1140916224, 5]: 27660 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 1, 32]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 1, 256]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 2, 32]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 2, 256]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 3, 32]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 3, 256]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 4, 32]: 0 bytes
+[22:30:00] vulkan: preflight gemv_f [0, 141, 264, 1140916224, 5, 4, 256]: 0 bytes
+[22:30:00] vulkan: preflight moe_gemv_f [0, 141, 264, 1140916224, 5]: 0 bytes
+[22:30:00] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=MXFP8 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:30:02] vulkan: preflight gemmi_mm [0, 143, 56, 1140916224, 5]: 36352 bytes
+[22:30:02] vulkan: preflight gemv_q [0, 143, 56, 1140916224, 5, 1]: 48 bytes
+[22:30:02] vulkan: preflight gemv_q [0, 143, 56, 1140916224, 5, 2]: 80 bytes
+[22:30:02] vulkan: preflight gemv_q [0, 143, 56, 1140916224, 5, 3]: 112 bytes
+[22:30:02] vulkan: preflight gemv_q [0, 143, 56, 1140916224, 5, 4]: 144 bytes
+[22:30:02] vulkan: preflight moe_gemv_q [0, 143, 56, 1140916224, 5, 1]: 96 bytes
+[22:30:02] vulkan: preflight moe_gemv_q [0, 143, 56, 1140916224, 5, 4]: 96 bytes
+[22:30:02] vulkan: preflight moe_gemv_q [0, 143, 56, 1140916224, 5, 8]: 96 bytes
+[22:30:02] vulkan: preflight moe_gemv_q [0, 143, 56, 1140916224, 5, 17]: 96 bytes
+[22:30:02] vulkan: preflight dequant [0, 143, 56, 1140916224, 5]: 0 bytes
+[22:30:02] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 36352 bytes (gemmi_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=PTQ1_0 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=36352 note=
+[22:30:02] vulkan: preflight gemm_f_mm [0, 144, 68, 1140916224, 5]: 27660 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 1, 32]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 1, 256]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 2, 32]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 2, 256]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 3, 32]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 3, 256]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 4, 32]: 0 bytes
+[22:30:02] vulkan: preflight gemv_f [0, 144, 68, 1140916224, 5, 4, 256]: 0 bytes
+[22:30:02] vulkan: preflight moe_gemv_f [0, 144, 68, 1140916224, 5]: 0 bytes
+[22:30:02] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=TQ2_T dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:30:03] vulkan: preflight gemm_f_mm [0, 145, 52, 1140916224, 5]: 27660 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 1, 32]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 1, 256]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 2, 32]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 2, 256]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 3, 32]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 3, 256]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 4, 32]: 0 bytes
+[22:30:03] vulkan: preflight gemv_f [0, 145, 52, 1140916224, 5, 4, 256]: 0 bytes
+[22:30:03] vulkan: preflight moe_gemv_f [0, 145, 52, 1140916224, 5]: 0 bytes
+[22:30:03] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=TQK6 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+[22:30:04] vulkan: preflight gemm_f_mm [0, 146, 60, 1140916224, 5]: 27660 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 1, 32]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 1, 256]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 2, 32]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 2, 256]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 3, 32]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 3, 256]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 4, 32]: 0 bytes
+[22:30:04] vulkan: preflight gemv_f [0, 146, 60, 1140916224, 5, 4, 256]: 0 bytes
+[22:30:04] vulkan: preflight moe_gemv_f [0, 146, 60, 1140916224, 5]: 0 bytes
+[22:30:04] vulkan: shared-memory preflight: 10 (kernel, specialization) pairs checked, largest 27660 bytes (gemm_f_mm) of 65536 allowed, 0.1 ms
+MATRIX ty=TQK7 dequant=pass gemv=pass gemvn=pass gemvq=pass moe_gemv=pass gemm_dense=pass gemm=pass smem=27660 note=f16 GEMM inputs truncate (Volta OpFConvert); reference matches
+ok
+
+test result: ok. 57 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 151.58s
+
