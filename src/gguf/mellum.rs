@@ -194,6 +194,29 @@ fn production_headers() {
     }
 }
 
+#[test]
+#[ignore = "requires STRATA_MELLUM_MODEL pointing to the existing production checkpoint"]
+fn mellum_production_down_projection_layout() -> anyhow::Result<()> {
+    use crate::quant::GgmlType;
+    let path = std::env::var("STRATA_MELLUM_MODEL")?;
+    let g = Gguf::head(Path::new(&path))?;
+    let cfg = ModelConfig::from_gguf(&g)?;
+    assert_eq!((cfg.n_layer, cfg.n_expert, cfg.n_ff_exp), (28, 64, 896));
+    let (mut q5, mut q8) = (0, 0);
+    for il in 0..cfg.n_layer {
+        let t = &g.tensors[&format!("blk.{il}.ffn_down_exps.weight")];
+        assert_eq!(t.dims, [896, cfg.n_embd as u64, cfg.n_expert as u64]);
+        match GgmlType::from_u32(t.ty)? {
+            GgmlType::Q5_0 => q5 += 1,
+            GgmlType::Q8_0 => q8 += 1,
+            ty => anyhow::bail!("layer {il}: unexpected production down-projection type {ty:?}"),
+        }
+    }
+    eprintln!("Production down projections at 896 columns: Q5_0={q5}, Q8_0={q8}");
+    assert!(q5 > 0 && q8 > 0);
+    Ok(())
+}
+
 // JetBrains Instruct tokenizer.json, Mellum 2 @273d9c1c6882ac8e1562e5b7e043857d35a787b6
 // and 2.1 @f9626ec67e04619c0a7af7db7ee6c4aa576440a2. Both use the same 98,304-token vocabulary.
 // Sparse GGUF vocabulary slice: all byte symbols, special tokens and merges whose
