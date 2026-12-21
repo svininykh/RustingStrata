@@ -377,9 +377,14 @@ pub fn is_supported_arch(name: &str) -> bool {
     arch(name).is_some() || OWN_ARCHS.contains(&name)
 }
 
-/// Whether `name` is supported for GPU execution (currently all supported architectures except CPU-only Mellum).
+/// Whether `name` is supported by the generic GPU path without a backend selection.
 pub fn supports_gpu_arch(name: &str) -> bool {
     is_supported_arch(name) && name != "mellum"
+}
+
+/// Whether `name` is supported on a specific GPU backend.
+pub fn supports_gpu_arch_on(name: &str, backend: &str) -> bool {
+    supports_gpu_arch(name) || (name == "mellum" && backend == "cuda")
 }
 
 /// Whether `name` is supported for the requested execution mode (`gpu == true` requires GPU support).
@@ -399,6 +404,22 @@ pub struct MellumRope {
     pub attention_factor: f32,
 }
 
+/// The local and full attention tables derived from validated Mellum metadata.
+pub struct MellumRopeTables {
+    local: Vec<f64>,
+    full: crate::ops::Yarn,
+}
+
+impl MellumRopeTables {
+    pub fn for_layer(&self, sliding_window: bool) -> crate::ops::RopeTable<'_> {
+        if sliding_window {
+            crate::ops::RopeTable::NeoX(&self.local)
+        } else {
+            crate::ops::RopeTable::Yarn(&self.full)
+        }
+    }
+}
+
 fn mellum_dimension(g: &Gguf, key: &str) -> anyhow::Result<u64> {
     let k = format!("mellum.{key}");
     let value = g.get(&k)?;
@@ -407,6 +428,14 @@ fn mellum_dimension(g: &Gguf, key: &str) -> anyhow::Result<u64> {
 }
 
 impl MellumRope {
+    pub fn prepare(&self, n_rot: usize, full_base: f32) -> MellumRopeTables {
+        MellumRopeTables {
+            local: (0..n_rot / 2).map(|pair| crate::ops::neox_frequency(n_rot, self.local_base, pair)).collect(),
+            full: crate::ops::Yarn::new(n_rot, full_base, self.original_context, self.factor,
+                self.beta_fast, self.beta_slow, self.attention_factor),
+        }
+    }
+
     fn parse(g: &Gguf) -> anyhow::Result<Self> {
         let real = |k: &str| -> anyhow::Result<f32> {
             let value = g.get(k)?;
@@ -685,7 +714,12 @@ impl ModelConfig {
     pub fn supports_gpu(&self) -> bool { self.mellum_rope.is_none() && supports_gpu_arch(&self.arch) }
     /// Reject GPU execution for CPU-only architectures with an actionable error.
     pub fn ensure_gpu_supported(&self) -> anyhow::Result<()> {
-        ensure!(self.supports_gpu(), "Mellum requires CPU execution (omit --gpu) until GPU YaRN is supported");
+        ensure!(self.supports_gpu(), "Mellum requires CPU execution (omit --gpu) unless the CUDA backend is selected");
+        Ok(())
+    }
+    pub fn ensure_gpu_supported_on(&self, backend: &str) -> anyhow::Result<()> {
+        ensure!(supports_gpu_arch_on(&self.arch, backend),
+            "{} GPU execution is unsupported on {backend}; Mellum GPU execution requires CUDA", self.arch);
         Ok(())
     }
     /// Layer `il` uses the MoE FFN (dense-lead architectures start with `n_dense` dense layers).

@@ -971,7 +971,7 @@ impl Gpu {
         // Per family: the largest static usage, dynamic opt-in and carveout seen, logged once after the load.
         let mut smem: BTreeMap<&'static str, (usize, Option<usize>, Option<i32>)> = BTreeMap::new();
         let carveout_mode = carveout_mode();
-        for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
+        for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["rope_table".to_string(), "nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
@@ -2285,6 +2285,13 @@ impl Backend for Gpu {
         Ok(())
     }
 
+    fn rope_table(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, fr: u64, gain: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(per > 0 && heads % per == 0 && n_rot > 0 && n_rot <= stride && n_rot % 2 == 0 && n_rot <= 2048,
+            "invalid CUDA RoPE geometry: {heads} heads, {per} per token, {n_rot} of {stride} dimensions");
+        launch!(self, "rope_table", cfg(((heads / per) as u32, 1), (n_rot / 2) as u32, 0), x, stride as i32, per as i32, step, fr, gain);
+        Ok(())
+    }
+
     fn rope_pairs(&self, x: u64, stride: usize, heads: usize, per: usize, n_rot: usize, step: u64, base: f32, lo: usize, hi: usize) -> anyhow::Result<()> {
         launch!(self, "rope_neox", cfg(((heads / per) as u32, 1), (n_rot / 2) as u32, 0), x, stride as i32, per as i32, n_rot as i32, step, base, lo as i32, hi as i32);
         Ok(())
@@ -2995,6 +3002,126 @@ mod tests {
         g.sync().unwrap();
         let got = g.get::<f32>(&src, 0, 4).unwrap();
         assert_eq!(got, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn mellum_partial_gemv_dispatch() -> anyhow::Result<()> {
+        use crate::quant::GgmlType;
+        let names = super::kernel_names_with(false, false);
+        for (ty, suffix) in [(GgmlType::Q5_0, "q5_0"), (GgmlType::Q8_0, "q8_0")] {
+            for prefix in ["gemv", "moe_gemv"] {
+                let (cols, kernel) = Gpu::gemv_cols(prefix, ty, 896)?;
+                assert_eq!(cols, 896);
+                assert_eq!(kernel, format!("{prefix}_{suffix}_p"));
+                assert!(names.contains(&kernel));
+            }
+            assert!(names.contains(&format!("gemvn_{suffix}_p")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a physical CUDA device and NVRTC"]
+    fn mellum_cuda_rope_tables() -> anyhow::Result<()> {
+        use crate::ops::{RopeTable, Yarn, neox_frequency};
+        let gpu = Gpu::new(0)?;
+        let g: &dyn Backend = &gpu;
+        eprintln!("Mellum RoPE on {}", g.device());
+        let (hd, nt) = (128, 3);
+        let local: Vec<_> = (0..hd / 2).map(|i| neox_frequency(hd, 500000.0, i)).collect();
+        let neutral = Yarn::new(hd, 500000.0, 8192, 1.0, 32.0, 1.0, 1.0);
+        let scaled = Yarn::new(hd, 500000.0, 8192, 16.0, 32.0, 1.0, 1.2772589);
+        let tables = [RopeTable::NeoX(&local), RopeTable::Yarn(&neutral), RopeTable::Yarn(&scaled)];
+        let frequencies = tables.iter().map(|t| {
+            let f = g.zeros::<f64>(hd / 2)?;
+            g.put(t.frequencies(), &f, 0)?;
+            Ok(f)
+        }).collect::<anyhow::Result<Vec<_>>>()?;
+        let step = g.zeros::<i32>(2)?;
+        let mut max_error = 0.0f32;
+        for per in [32, 4] {
+            let input: Vec<_> = (0..nt * per * hd).map(|i| ((i * 19 % 257) as f32 - 128.0) / 128.0).collect();
+            let x = g.zeros::<f32>(input.len())?;
+            for pos in [0, 1, 31, 1023, 1024, 8191, 8192, 8193, 0] {
+                g.put(&[pos, 0], &step, 0)?;
+                // Both same-base tables stay live and are reused across position updates.
+                for idx in [0, 2, 1, 0, 2] {
+                    let table = tables[idx];
+                    g.put(&input, &x, 0)?;
+                    g.rope_table(x.addr(), hd, nt * per, per, hd, step.addr(), frequencies[idx].addr(), table.gain())?;
+                    let mut want = input.clone();
+                    for (head, h) in want.chunks_exact_mut(hd).enumerate() {
+                        table.apply(h, pos as usize + head / per);
+                    }
+                    let got = g.get::<f32>(&x, 0, input.len())?;
+                    for (&actual, &reference) in got.iter().zip(&want) {
+                        assert!(actual.is_finite());
+                        max_error = max_error.max((actual - reference).abs());
+                    }
+                }
+            }
+        }
+        eprintln!("Mellum RoPE max abs error {max_error:.3e}");
+        assert!(max_error < 2e-6); // F64 angles, then two F32 products at unit input scale.
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a physical CUDA device and NVRTC"]
+    fn mellum_cuda_gemv_896() -> anyhow::Result<()> {
+        use crate::{quant::GgmlType, weights::Tensor};
+        let gpu = Gpu::new(0)?;
+        let g: &dyn Backend = &gpu;
+        eprintln!("Mellum expert GEMV on {}", g.device());
+        let (cols, rows) = (896, 64);
+        for ty in [GgmlType::Q5_0, GgmlType::Q8_0] {
+            let block_bytes = ty.row_bytes(32);
+            let data: Vec<_> = (0..rows * cols / 32).flat_map(|block| {
+                let mut bytes = half::f16::from_f32(2.0f32.powi(-8 - (block % 3) as i32)).to_le_bytes().to_vec();
+                bytes.extend((2..block_bytes).map(|i| ((block * 31 + i * 17) % 251) as u8));
+                bytes
+            }).collect();
+            let tensor = Tensor { ty, cols, rows, data: &data, scale: 1.0 };
+            let w = g.upload(&tensor)?;
+            let mut max_error = 0.0f32;
+            for nt in [1, 3] {
+                // Exactly representable in the kernels' scale-per-32 activation format.
+                let input: Vec<_> = (0..nt * cols).map(|i| {
+                    let q = if i % 32 == 0 { 127 } else { (i * 37 % 251) as i32 - 125 };
+                    q as f32 * 2.0f32.powi(-8 - (i / 32 % 3) as i32)
+                }).collect();
+                let mut want = vec![0.0f32; nt * rows];
+                for (x, y) in input.chunks_exact(cols).zip(want.chunks_exact_mut(rows)) {
+                    tensor.matvec(x, y);
+                }
+                let x = g.zeros::<f32>(input.len())?;
+                let q = g.alloc(nt * cols * 9 / 8)?;
+                let y = g.zeros::<f32>(want.len())?;
+                let ids = g.zeros::<i32>(nt)?;
+                g.put(&input, &x, 0)?;
+                g.quant_xq(x.addr(), cols, cols, nt, q.addr())?;
+                let unwritten = vec![f32::NAN; want.len()];
+                for xq in [0, q.addr()] {
+                    g.put(&unwritten, &y, 0)?;
+                    // xq = 0 tests the GEMV's fused activation quantization.
+                    g.gemvq(&w, x.addr(), cols, xq, y.addr(), rows, nt)?;
+                    let dense = g.get::<f32>(&y, 0, want.len())?;
+                    g.put(&unwritten, &y, 0)?;
+                    g.moe_gemv(ty, rows, cols, w.ptr, w.bytes(), ids.addr(), nt,
+                        x.addr(), cols, 1, y.addr(), None, xq)?;
+                    let routed = g.get::<f32>(&y, 0, want.len())?;
+                    for got in [dense, routed] {
+                        for (&actual, &reference) in got.iter().zip(&want) {
+                            assert!(actual.is_finite());
+                            max_error = max_error.max((actual - reference).abs());
+                        }
+                    }
+                }
+            }
+            eprintln!("{ty:?} 896 columns: max abs error {max_error:.3e}");
+            assert!(max_error < 1e-4); // The only expected differences are F32 accumulation order.
+        }
+        Ok(())
     }
 
     #[test]

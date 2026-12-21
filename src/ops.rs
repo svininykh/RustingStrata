@@ -60,22 +60,63 @@ impl Yarn {
         for (i, freq) in self.inv_freq.iter().enumerate() {
             let (sin, cos) = (pos as f64 * freq).sin_cos();
             let (s, c) = (self.gain * sin as f32, self.gain * cos as f32);
-            let (a, b) = (x[i], x[i + half]);
-            x[i] = a * c - b * s;
-            x[i + half] = a * s + b * c;
+            rotate_pair(x, i, half, s, c);
         }
     }
+}
+
+/// Prepared split-half rotation shared by the CPU and GPU model paths.
+#[derive(Clone, Copy)]
+pub enum RopeTable<'a> {
+    NeoX(&'a [f64]),
+    Yarn(&'a Yarn),
+}
+
+impl RopeTable<'_> {
+    pub fn frequencies(&self) -> &[f64] {
+        match self {
+            Self::NeoX(frequencies) => frequencies,
+            Self::Yarn(yarn) => &yarn.inv_freq,
+        }
+    }
+
+    pub fn gain(&self) -> f32 {
+        match self {
+            Self::NeoX(_) => 1.0,
+            Self::Yarn(yarn) => yarn.gain,
+        }
+    }
+
+    pub fn apply(&self, x: &mut [f32], pos: usize) {
+        match self {
+            Self::Yarn(yarn) => yarn.apply(x, pos),
+            Self::NeoX(frequencies) => {
+                let half = frequencies.len();
+                for (i, freq) in frequencies.iter().enumerate() {
+                    let theta = pos as f64 * freq;
+                    rotate_pair(x, i, half, theta.sin() as f32, theta.cos() as f32);
+                }
+            }
+        }
+    }
+}
+
+pub fn neox_frequency(n_rot: usize, base: f32, pair: usize) -> f64 {
+    (base as f64).powf(-2.0 * pair as f64 / n_rot as f64)
+}
+
+fn rotate_pair(x: &mut [f32], i: usize, half: usize, s: f32, c: f32) {
+    let (a, b) = (x[i], x[i + half]);
+    x[i] = a * c - b * s;
+    x[i + half] = a * s + b * c;
 }
 
 /// NEOX-style rotary embedding on the first `n_rot` dims: pairs (i, i + n_rot/2).
 pub fn rope_neox(x: &mut [f32], n_rot: usize, pos: usize, base: f32) {
     let half = n_rot / 2;
     for i in 0..half {
-        let theta = pos as f64 * (base as f64).powf(-2.0 * i as f64 / n_rot as f64);
-        let (s, c) = (theta.sin() as f32, theta.cos() as f32);
-        let (a, b) = (x[i], x[i + half]);
-        x[i] = a * c - b * s;
-        x[i + half] = a * s + b * c;
+        let theta = pos as f64 * neox_frequency(n_rot, base, i);
+        rotate_pair(x, i, half, theta.sin() as f32, theta.cos() as f32);
     }
 }
 

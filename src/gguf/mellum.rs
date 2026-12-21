@@ -70,7 +70,7 @@ fn make_mellum_tiny(path: &Path) {
     write_gguf_file(path, &kv, count, &tensors).unwrap();
 }
 
-fn tiny(label: &str) -> Gguf {
+pub(crate) fn tiny(label: &str) -> Gguf {
     let path = std::env::temp_dir().join(format!("strata-mellum-{}-{label}.gguf", std::process::id()));
     make_mellum_tiny(&path);
     let g = Gguf::open(&path).unwrap();
@@ -194,6 +194,29 @@ fn production_headers() {
     }
 }
 
+#[test]
+#[ignore = "requires STRATA_MELLUM_MODEL pointing to the existing production checkpoint"]
+fn mellum_production_down_projection_layout() -> anyhow::Result<()> {
+    use crate::quant::GgmlType;
+    let path = std::env::var("STRATA_MELLUM_MODEL")?;
+    let g = Gguf::head(Path::new(&path))?;
+    let cfg = ModelConfig::from_gguf(&g)?;
+    assert_eq!((cfg.n_layer, cfg.n_expert, cfg.n_ff_exp), (28, 64, 896));
+    let (mut q5, mut q8) = (0, 0);
+    for il in 0..cfg.n_layer {
+        let t = &g.tensors[&format!("blk.{il}.ffn_down_exps.weight")];
+        assert_eq!(t.dims, [896, cfg.n_embd as u64, cfg.n_expert as u64]);
+        match GgmlType::from_u32(t.ty)? {
+            GgmlType::Q5_0 => q5 += 1,
+            GgmlType::Q8_0 => q8 += 1,
+            ty => anyhow::bail!("layer {il}: unexpected production down-projection type {ty:?}"),
+        }
+    }
+    eprintln!("Production down projections at 896 columns: Q5_0={q5}, Q8_0={q8}");
+    assert!(q5 > 0 && q8 > 0);
+    Ok(())
+}
+
 // JetBrains Instruct tokenizer.json, Mellum 2 @273d9c1c6882ac8e1562e5b7e043857d35a787b6
 // and 2.1 @f9626ec67e04619c0a7af7db7ee6c4aa576440a2. Both use the same 98,304-token vocabulary.
 // Sparse GGUF vocabulary slice: all byte symbols, special tokens and merges whose
@@ -277,6 +300,44 @@ fn top_two_softmax() {
         let want = 1.0 / (1.0 + (scores[1].1 - scores[0].1).exp());
         assert!((route[0].1 - want).abs() < 1e-6);
         assert!((route[0].1 + route[1].1 - 1.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn prepared_rope_matches_reference() {
+    use crate::ops::{RopeTable, Yarn, rope_neox};
+    let g = tiny("prepared-rope");
+    let cfg = ModelConfig::from_gguf(&g).unwrap();
+    let mut rope = cfg.mellum_rope.unwrap();
+    for (factor, gain) in [(1.0, 1.0), (1.0, 1.25), (16.0, 1.0), (16.0, 1.2772589)] {
+        rope.factor = factor;
+        rope.attention_factor = gain;
+        let tables = rope.prepare(128, cfg.rope_base);
+        let local = tables.for_layer(true);
+        let full = tables.for_layer(false);
+        assert!(matches!(local, RopeTable::NeoX(_)));
+        assert!(matches!(full, RopeTable::Yarn(_)));
+        assert_eq!(local.frequencies().len(), 64);
+        assert_eq!(full.frequencies().len(), 64);
+        assert_eq!(local.gain(), 1.0);
+        assert_eq!(full.gain(), gain);
+        let yarn = Yarn::new(128, cfg.rope_base, rope.original_context, factor, rope.beta_fast, rope.beta_slow, gain);
+        for pos in [0, 1, 31, 32, 255, 256, 257, 1023, 1024, 1025, 8191, 8192, 8193] {
+            let input: Vec<_> = (0..144).map(|i| (i as f32 - 60.0) / 64.0).collect();
+            let (mut local_out, mut full_out) = (input.clone(), input.clone());
+            local.apply(&mut local_out, pos);
+            full.apply(&mut full_out, pos);
+            let mut want = input.clone();
+            rope_neox(&mut want, 128, pos, rope.local_base);
+            assert_eq!(local_out, want);
+            want.clone_from(&input);
+            yarn.apply(&mut want, pos);
+            assert_eq!(full_out, want);
+            assert_eq!(&full_out[128..], &input[128..]);
+            if pos == 0 {
+                assert!(full_out[..128].iter().zip(&input).all(|(&out, &x)| out == gain * x));
+            }
+        }
     }
 }
 
@@ -396,7 +457,7 @@ fn yarn_log_multiplier_policy() {
 }
 
 #[test]
-fn cpu_only_admission_and_discovery() {
+fn backend_admission_and_discovery() {
     use crate::config::{is_supported_arch, is_supported_arch_for, supports_gpu_arch};
     assert!(is_supported_arch("mellum"));
     assert!(!supports_gpu_arch("mellum"));
@@ -410,6 +471,9 @@ fn cpu_only_admission_and_discovery() {
     let g = tiny("admission");
     let cfg = ModelConfig::from_gguf(&g).unwrap();
     assert!(!cfg.supports_gpu());
+    assert!(cfg.ensure_gpu_supported_on("cuda").is_ok());
+    assert!(cfg.ensure_gpu_supported_on("hip").is_err());
+    assert!(cfg.ensure_gpu_supported_on("vulkan").is_err());
     let err = cfg.ensure_gpu_supported().unwrap_err();
     assert!(format!("{err:#}").contains("CPU execution"), "{err:#}");
 
@@ -427,5 +491,9 @@ fn cpu_only_admission_and_discovery() {
     let gpu_ids: Vec<String> = crate::serve::list_models_for(&dir, true).into_iter().map(|m| m.0).collect();
     assert_eq!(cpu_ids, ["mellum-tiny.gguf", "qwen3-tiny.gguf"]);
     assert_eq!(gpu_ids, ["qwen3-tiny.gguf"]);
+    for (backend, want) in [("cuda", &cpu_ids), ("hip", &gpu_ids), ("vulkan", &gpu_ids)] {
+        let ids: Vec<_> = crate::serve::list_models_on(&dir, Some(backend)).into_iter().map(|m| m.0).collect();
+        assert_eq!(&ids, want, "{backend}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
