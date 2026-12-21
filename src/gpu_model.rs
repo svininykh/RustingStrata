@@ -5984,13 +5984,20 @@ mod tests {
         let n = std::env::var("MELLUM_TEST_TOKENS").ok().and_then(|x| x.parse().ok()).unwrap_or(36usize);
         let mut gm = GpuModel::load(&model, gpu, n + 4, 64, 0, 0)?;
         gm.short = 0;
+        let desired_slots = std::env::var("MELLUM_TEST_SLOTS").ok().and_then(|x| x.parse::<usize>().ok()).unwrap_or(32);
+        if desired_slots > 0 && desired_slots < 32 {
+            let cache = gm.cache.as_mut().unwrap();
+            let (full_bytes, full_slots) = cache.full();
+            assert_eq!(full_slots, 32);
+            cache.resize(&model, &*gm.gpu, full_bytes * desired_slots / 32)?;
+        }
+        assert_eq!(gm.cache.as_ref().unwrap().slots(), desired_slots);
         let fully_resident = gm.cache.as_ref().is_some_and(|c| c.fully_resident());
         let slots = gm.cache.as_ref().map_or(0, |c| c.slots());
         eprintln!("expert slots={slots} fully_resident={fully_resident}");
-        if std::env::var("STRATA_EXPERT_MB").ok().as_deref() == Some("0") { assert!(!fully_resident); }
-        else { assert!(fully_resident); }
+        assert_eq!(fully_resident, desired_slots == 32);
         let ids: Vec<u32> = (0..n).map(|i| ((i * 17 + 3) % 256) as u32).collect();
-        let checkpoints: Vec<usize> = if n >= 1026 { vec![1023, 1024, 1025] } else { vec![n-3,n-2,n-1] };
+        let checkpoints: Vec<usize> = if n >= 2050 { vec![1023, 1024, 1025, 2047, 2048, 2049] } else if n >= 1026 { vec![1023, 1024, 1025] } else { vec![n-3,n-2,n-1] };
         let mut cpu = State::new(&model.cfg);
         let mut refs = vec![];
         let mut seq = vec![];
@@ -6016,6 +6023,7 @@ mod tests {
         compare("cpu-vulkan-prefill", checkpoints[0], &refs[0], &a);
         compare("decode-prefill", checkpoints[0], &seq[0], &a);
         for j in 1..checkpoints.len() {
+            if checkpoints[j] != checkpoints[j-1] + 1 { break; }
             let a = gm.step(ids[checkpoints[j]])?;
             compare("cpu-vulkan-prefill-decode", checkpoints[j], &refs[j], &a);
             compare("decode-prefill-decode", checkpoints[j], &seq[j], &a);
@@ -6025,7 +6033,14 @@ mod tests {
             let logits = gm.prefill(&ids[..=checkpoints[j]])?;
             compare("cpu-vulkan-prefill", checkpoints[j], &refs[j], &logits);
             compare("decode-prefill", checkpoints[j], &seq[j], &logits);
+            if j + 1 < checkpoints.len() && checkpoints[j+1] == checkpoints[j] + 1 {
+                let next = gm.step(ids[checkpoints[j+1]])?;
+                compare("cpu-vulkan-prefill-decode", checkpoints[j+1], &refs[j+1], &next);
+            }
         }
+        gm.reset()?;
+        let repeated = gm.prefill(&ids[..=checkpoints[0]])?;
+        compare("cpu-vulkan-repeat-after-reset", checkpoints[0], &refs[0], &repeated);
         eprintln!("end cache hits={} misses={} mailbox_writes={} mailbox_reads={}", gm.hits, gm.misses, gm.mailbox_writes.get(), gm.mailbox_reads.get());
         Ok(())
     }

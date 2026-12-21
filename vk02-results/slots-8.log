@@ -1,0 +1,41 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.19s
+     Running unittests src/lib.rs (/home/svininykh-av/DAIRN/RustingStrata-rs-mellum/.research-vulkan-target/debug/build/rusting_strata/b33f6649293bc661/out/rusting_strata-b33f6649293bc661)
+
+running 1 test
+test gpu_model::tests::mellum_vulkan_tiny_model_parity ... [22:21:51] reading 2 MB of strata-mellum-33371-vulkan-parity.gguf into the page cache in the background
+[22:21:51] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+[22:21:51] note: STRATA_EXPERT_MB=64 override active (reported free device heap: 7896 MB)
+[22:21:51] GPU memory: 0 MB for weights and state (KV 4 MB for 2054 tokens, prefill 3 MB); plus 32 of 32 experts on the GPU in 2 MB
+expert slots=8 fully_resident=false
+cpu-vulkan-decode position=1023 max_abs=1.612957567e-4 cpu_top5=[13, 235, 103, 104, 85] gpu_top5=[13, 235, 103, 104, 85] argmax=13/13
+cpu-vulkan-decode position=1024 max_abs=1.511126757e-4 cpu_top5=[13, 235, 85, 129, 33] gpu_top5=[13, 235, 85, 129, 33] argmax=13/13
+cpu-vulkan-decode position=1025 max_abs=1.739412546e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+cpu-vulkan-decode position=2047 max_abs=2.422928810e-4 cpu_top5=[13, 103, 33, 235, 238] gpu_top5=[13, 103, 33, 235, 238] argmax=13/13
+cpu-vulkan-decode position=2048 max_abs=1.982450485e-4 cpu_top5=[13, 235, 85, 33, 129] gpu_top5=[13, 235, 85, 33, 129] argmax=13/13
+cpu-vulkan-decode position=2049 max_abs=2.034902573e-4 cpu_top5=[13, 33, 235, 129, 119] gpu_top5=[13, 33, 235, 129, 119] argmax=13/13
+sequential cache hits=4100 misses=12300 mailbox_writes=8200 mailbox_reads=8200
+cpu-vulkan-prefill position=1023 max_abs=4.719346762e-4 cpu_top5=[13, 235, 103, 104, 85] gpu_top5=[13, 235, 103, 104, 85] argmax=13/13
+decode-prefill position=1023 max_abs=4.996955395e-4 cpu_top5=[13, 235, 103, 104, 85] gpu_top5=[13, 235, 103, 104, 85] argmax=13/13
+cpu-vulkan-prefill-decode position=1024 max_abs=3.284811974e-4 cpu_top5=[13, 235, 85, 129, 33] gpu_top5=[13, 235, 85, 129, 33] argmax=13/13
+decode-prefill-decode position=1024 max_abs=3.704875708e-4 cpu_top5=[13, 235, 85, 129, 33] gpu_top5=[13, 235, 85, 129, 33] argmax=13/13
+cpu-vulkan-prefill-decode position=1025 max_abs=3.494918346e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+decode-prefill-decode position=1025 max_abs=3.709793091e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+cpu-vulkan-prefill position=1024 max_abs=3.732293844e-4 cpu_top5=[13, 235, 85, 129, 33] gpu_top5=[13, 235, 85, 129, 33] argmax=13/13
+decode-prefill position=1024 max_abs=3.843605518e-4 cpu_top5=[13, 235, 85, 129, 33] gpu_top5=[13, 235, 85, 129, 33] argmax=13/13
+cpu-vulkan-prefill-decode position=1025 max_abs=3.486573696e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+cpu-vulkan-prefill position=1025 max_abs=4.106760025e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+decode-prefill position=1025 max_abs=4.234313965e-4 cpu_top5=[13, 235, 129, 33, 85] gpu_top5=[13, 235, 129, 33, 85] argmax=13/13
+cpu-vulkan-prefill position=2047 max_abs=4.613399506e-4 cpu_top5=[13, 103, 33, 235, 238] gpu_top5=[13, 103, 33, 235, 238] argmax=13/13
+decode-prefill position=2047 max_abs=4.876703024e-4 cpu_top5=[13, 103, 33, 235, 238] gpu_top5=[13, 103, 33, 235, 238] argmax=13/13
+cpu-vulkan-prefill-decode position=2048 max_abs=2.515413798e-4 cpu_top5=[13, 235, 85, 33, 129] gpu_top5=[13, 235, 85, 33, 129] argmax=13/13
+cpu-vulkan-prefill position=2048 max_abs=4.162886180e-4 cpu_top5=[13, 235, 85, 33, 129] gpu_top5=[13, 235, 85, 33, 129] argmax=13/13
+decode-prefill position=2048 max_abs=4.795864224e-4 cpu_top5=[13, 235, 85, 33, 129] gpu_top5=[13, 235, 85, 33, 129] argmax=13/13
+cpu-vulkan-prefill-decode position=2049 max_abs=2.525448799e-4 cpu_top5=[13, 33, 235, 129, 119] gpu_top5=[13, 33, 235, 129, 119] argmax=13/13
+cpu-vulkan-prefill position=2049 max_abs=3.367662430e-4 cpu_top5=[13, 33, 235, 129, 119] gpu_top5=[13, 33, 235, 129, 119] argmax=13/13
+decode-prefill position=2049 max_abs=4.031062126e-4 cpu_top5=[13, 33, 235, 129, 119] gpu_top5=[13, 33, 235, 129, 119] argmax=13/13
+cpu-vulkan-repeat-after-reset position=1023 max_abs=4.719346762e-4 cpu_top5=[13, 235, 103, 104, 85] gpu_top5=[13, 235, 103, 104, 85] argmax=13/13
+end cache hits=4110 misses=12330 mailbox_writes=8220 mailbox_reads=8220
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 532 filtered out; finished in 38.11s
+

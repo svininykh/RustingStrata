@@ -970,7 +970,10 @@ impl Engine {
     }
 
     fn runner<'a>(&mut self, m: &'a Model<'a>, model: &Path) -> anyhow::Result<Runner<'a>> {
-        let use_gpu = check_runner_admission(&m.cfg, self.gpu, self.cpu_fallback)?;
+        if m.cfg.arch == "mellum" && self.gpu && self.backend.as_deref() == Some("vulkan") {
+            anyhow::ensure!(self.rpc.is_empty(), "experimental Mellum Vulkan does not support RPC");
+        }
+        let use_gpu = check_runner_admission(&m.cfg, self.gpu, self.cpu_fallback, self.backend.as_deref())?;
         if let Some(cap) = self.ram_cap() {
             let used = m.ram_estimate() as u64;
             anyhow::ensure!(used <= cap, "model needs ~{} MB of host RAM (baked tensors, LoRA), over the {} MB cap; lower --ram-margin or raise --max-ram", used >> 20, cap >> 20);
@@ -6332,8 +6335,9 @@ fn model_name(file: &str) -> String {
 
 /// Whether a runner should use the GPU for `cfg`, rejecting explicit GPU requests on CPU-only architectures before
 /// opening backends, preflighting pipelines, or contacting RPC workers.
-fn check_runner_admission(cfg: &rusting_strata::config::ModelConfig, gpu: bool, cpu_fallback: bool) -> anyhow::Result<bool> {
+fn check_runner_admission(cfg: &rusting_strata::config::ModelConfig, gpu: bool, cpu_fallback: bool, backend: Option<&str>) -> anyhow::Result<bool> {
     if !gpu { return Ok(false); }
+    if cfg.arch == "mellum" && backend == Some("vulkan") { return Ok(true); }
     if !cfg.supports_gpu() {
         if cpu_fallback {
             say!("{}: GPU execution is not supported yet, running on the CPU", cfg.arch);
@@ -7619,8 +7623,8 @@ mod preset_tests {
         write_tiny_qwen3_gguf(&p);
         let g = rusting_strata::gguf::Gguf::open(&p).unwrap();
         let qwen_cfg = ModelConfig::from_gguf(&g).unwrap();
-        assert_eq!(super::check_runner_admission(&qwen_cfg, true, false).unwrap(), true);
-        assert_eq!(super::check_runner_admission(&qwen_cfg, false, false).unwrap(), false);
+        assert_eq!(super::check_runner_admission(&qwen_cfg, true, false, None).unwrap(), true);
+        assert_eq!(super::check_runner_admission(&qwen_cfg, false, false, None).unwrap(), false);
 
         let mut mellum_model = rusting_strata::model::Model::load(&g).unwrap();
         mellum_model.cfg.arch = "mellum".into();
@@ -7628,9 +7632,12 @@ mod preset_tests {
             local_base: 500000.0, factor: 16.0, original_context: 256, context: 4096,
             beta_fast: 32.0, beta_slow: 1.0, attention_factor: 1.2772589,
         });
-        assert_eq!(super::check_runner_admission(&mellum_model.cfg, false, false).unwrap(), false);
-        assert_eq!(super::check_runner_admission(&mellum_model.cfg, true, true).unwrap(), false);
-        let err = super::check_runner_admission(&mellum_model.cfg, true, false).unwrap_err();
+        assert_eq!(super::check_runner_admission(&mellum_model.cfg, false, false, None).unwrap(), false);
+        assert_eq!(super::check_runner_admission(&mellum_model.cfg, true, true, None).unwrap(), false);
+        assert!(super::check_runner_admission(&mellum_model.cfg, true, false, Some("vulkan")).unwrap());
+        assert!(super::check_runner_admission(&mellum_model.cfg, true, false, Some("cuda")).is_err());
+        assert!(super::check_runner_admission(&mellum_model.cfg, true, false, Some("hip")).is_err());
+        let err = super::check_runner_admission(&mellum_model.cfg, true, false, None).unwrap_err();
         assert!(format!("{err:#}").contains("CPU execution"), "{err:#}");
 
         // Explicit GPU request with an invalid backend and RPC worker must fail at admission,
