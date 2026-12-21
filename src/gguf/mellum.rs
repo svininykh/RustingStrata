@@ -281,6 +281,44 @@ fn top_two_softmax() {
 }
 
 #[test]
+fn prepared_rope_matches_reference() {
+    use crate::ops::{RopeTable, Yarn, rope_neox};
+    let g = tiny("prepared-rope");
+    let cfg = ModelConfig::from_gguf(&g).unwrap();
+    let mut rope = cfg.mellum_rope.unwrap();
+    for (factor, gain) in [(1.0, 1.0), (1.0, 1.25), (16.0, 1.0), (16.0, 1.2772589)] {
+        rope.factor = factor;
+        rope.attention_factor = gain;
+        let tables = rope.prepare(128, cfg.rope_base);
+        let local = tables.for_layer(true);
+        let full = tables.for_layer(false);
+        assert!(matches!(local, RopeTable::NeoX(_)));
+        assert!(matches!(full, RopeTable::Yarn(_)));
+        assert_eq!(local.frequencies().len(), 64);
+        assert_eq!(full.frequencies().len(), 64);
+        assert_eq!(local.gain(), 1.0);
+        assert_eq!(full.gain(), gain);
+        let yarn = Yarn::new(128, cfg.rope_base, rope.original_context, factor, rope.beta_fast, rope.beta_slow, gain);
+        for pos in [0, 1, 31, 32, 255, 256, 257, 1023, 1024, 1025, 8191, 8192, 8193] {
+            let input: Vec<_> = (0..144).map(|i| (i as f32 - 60.0) / 64.0).collect();
+            let (mut local_out, mut full_out) = (input.clone(), input.clone());
+            local.apply(&mut local_out, pos);
+            full.apply(&mut full_out, pos);
+            let mut want = input.clone();
+            rope_neox(&mut want, 128, pos, rope.local_base);
+            assert_eq!(local_out, want);
+            want.clone_from(&input);
+            yarn.apply(&mut want, pos);
+            assert_eq!(full_out, want);
+            assert_eq!(&full_out[128..], &input[128..]);
+            if pos == 0 {
+                assert!(full_out[..128].iter().zip(&input).all(|(&out, &x)| out == gain * x));
+            }
+        }
+    }
+}
+
+#[test]
 fn layer_rope_and_windows() {
     let g = tiny("windows");
     let m = Model::load(&g).unwrap();

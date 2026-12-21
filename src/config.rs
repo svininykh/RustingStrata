@@ -399,6 +399,22 @@ pub struct MellumRope {
     pub attention_factor: f32,
 }
 
+/// The local and full attention tables derived from validated Mellum metadata.
+pub struct MellumRopeTables {
+    local: Vec<f64>,
+    full: crate::ops::Yarn,
+}
+
+impl MellumRopeTables {
+    pub fn for_layer(&self, sliding_window: bool) -> crate::ops::RopeTable<'_> {
+        if sliding_window {
+            crate::ops::RopeTable::NeoX(&self.local)
+        } else {
+            crate::ops::RopeTable::Yarn(&self.full)
+        }
+    }
+}
+
 fn mellum_dimension(g: &Gguf, key: &str) -> anyhow::Result<u64> {
     let k = format!("mellum.{key}");
     let value = g.get(&k)?;
@@ -407,6 +423,14 @@ fn mellum_dimension(g: &Gguf, key: &str) -> anyhow::Result<u64> {
 }
 
 impl MellumRope {
+    pub fn prepare(&self, n_rot: usize, full_base: f32) -> MellumRopeTables {
+        MellumRopeTables {
+            local: (0..n_rot / 2).map(|pair| crate::ops::neox_frequency(n_rot, self.local_base, pair)).collect(),
+            full: crate::ops::Yarn::new(n_rot, full_base, self.original_context, self.factor,
+                self.beta_fast, self.beta_slow, self.attention_factor),
+        }
+    }
+
     fn parse(g: &Gguf) -> anyhow::Result<Self> {
         let real = |k: &str| -> anyhow::Result<f32> {
             let value = g.get(k)?;
