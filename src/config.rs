@@ -82,7 +82,7 @@ fn arch(name: &str) -> Option<Arch> {
         "qwen3next" => Arch { hybrid: true, q_gate: true, k_interleave: true, aliases: &[] },
         // Recursive Flint: Qwen-style attention with sliding windows, per-head QK norms and attention sinks.
         "flint" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
-        "qwen3" | "qwen3moe" | "minicpm5_moe" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
+        "qwen3" | "qwen3moe" | "mellum" | "minicpm5_moe" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
         _ => return None,
     })
 }
@@ -302,6 +302,7 @@ fn hadamard_dense_draft_block_is_plain() {
 
 #[derive(Clone, Debug)]
 pub struct ModelConfig {
+    pub mellum_rope: Option<MellumRope>,
     pub arch: String,
     pub n_layer: usize,
     pub n_nextn: usize,
@@ -376,12 +377,110 @@ pub fn is_supported_arch(name: &str) -> bool {
     arch(name).is_some() || OWN_ARCHS.contains(&name)
 }
 
+/// Mellum uses plain NeoX RoPE on local layers and YaRN on full layers.
+#[derive(Clone, Debug)]
+pub struct MellumRope {
+    pub local_base: f32,
+    pub factor: f32,
+    pub original_context: usize,
+    pub context: usize,
+    pub beta_fast: f32,
+    pub beta_slow: f32,
+    pub attention_factor: f32,
+}
+
+fn mellum_dimension(g: &Gguf, key: &str) -> anyhow::Result<u64> {
+    let k = format!("mellum.{key}");
+    let value = g.get(&k)?;
+    ensure!(!matches!(value, crate::gguf::Value::Bool(_)), "{k}: expected an integer");
+    value.as_u64().filter(|&v| v > 0).with_context(|| format!("{k}: expected a positive dimension"))
+}
+
+impl MellumRope {
+    fn parse(g: &Gguf) -> anyhow::Result<Self> {
+        let real = |k: &str| -> anyhow::Result<f32> {
+            let value = g.get(k)?;
+            ensure!(!matches!(value, crate::gguf::Value::Bool(_)), "{k}: expected a number");
+            value.as_f32().filter(|v| v.is_finite() && *v > 0.0)
+                .with_context(|| format!("{k}: expected a finite positive value"))
+        };
+        ensure!(g.get("mellum.rope.scaling.type")?.as_str() == Some("yarn"), "expected Mellum YaRN scaling");
+        ensure!(real("mellum.rope.freq_base")? > 1.0, "Mellum YaRN requires a frequency base above one");
+        real("mellum.attention.layer_norm_rms_epsilon")?;
+        let rope = Self {
+            local_base: real("mellum.rope.freq_base_swa")?,
+            factor: real("mellum.rope.scaling.factor")?,
+            original_context: mellum_dimension(g, "rope.scaling.original_context_length")?.try_into()?,
+            context: mellum_dimension(g, "context_length")?.try_into()?,
+            beta_fast: real("mellum.rope.scaling.yarn_beta_fast")?,
+            beta_slow: real("mellum.rope.scaling.yarn_beta_slow")?,
+            attention_factor: real("mellum.rope.scaling.yarn_attn_factor")?,
+        };
+        ensure!(rope.factor >= 1.0 && rope.beta_fast > rope.beta_slow && rope.context >= rope.original_context,
+            "invalid Mellum YaRN parameters");
+        Ok(rope)
+    }
+}
+
+/// Validate metadata before the shared parser infers defaults or allocates layer vectors.
+fn mellum_layout(g: &Gguf) -> anyhow::Result<()> {
+    let size = |key: &str| mellum_dimension(g, key);
+    let layers = size("block_count")?;
+    let pattern = g.get("mellum.attention.sliding_window_pattern")?.as_arr().context("missing Mellum window array")?;
+    ensure!(layers % 4 == 0 && pattern.len() as u64 == layers && pattern.iter().enumerate()
+        .all(|(i, v)| v.as_u64() == Some(u64::from(i % 4 != 3))), "invalid Mellum sliding_window_pattern");
+    size("attention.sliding_window")?;
+    let (d, h, kv) = (size("embedding_length")?, size("attention.head_count")?, size("attention.head_count_kv")?);
+    let hd = size("attention.key_length")?;
+    ensure!(h % kv == 0 && hd % 2 == 0 && size("attention.value_length")? == hd, "invalid Mellum GQA dimensions");
+    let q = h.checked_mul(hd).context("Mellum query width overflow")?;
+    let k = kv * hd;
+    let (e, used, ff) = (size("expert_count")?, size("expert_used_count")?, size("expert_feed_forward_length")?);
+    ensure!(used <= e && e <= 512, "invalid Mellum expert count or top-k");
+    // Mellum 2 omits this key. Both generations normalize the selected softmax probabilities.
+    if let Some(norm) = g.meta.get("mellum.expert_weights_norm") {
+        ensure!(norm.as_u64() == Some(1), "Mellum requires normalized expert weights");
+    }
+    for (key, expected) in [("nextn_predict_layers", 0), ("leading_dense_block_count", 0), ("expert_shared_count", 0),
+        ("expert_shared_feed_forward_length", 0), ("expert_gating_func", 1), ("rope.dimension_count", hd)] {
+        if let Some(v) = g.meta.get(&format!("mellum.{key}")) {
+            ensure!(v.as_u64() == Some(expected), "unsupported mellum.{key}");
+        }
+    }
+    let check = |name: &str, dims: &[u64]| -> anyhow::Result<()> {
+        let t = g.tensors.get(name).with_context(|| format!("missing tensor {name}"))?;
+        ensure!(t.dims == dims, "{name}: expected {dims:?}, got {:?}", t.dims);
+        Ok(())
+    };
+    let vocab = g.tensors.get("token_embd.weight").and_then(|t| t.dims.get(1)).copied()
+        .filter(|&v| v > 0).context("invalid token_embd.weight")?;
+    check("token_embd.weight", &[d, vocab])?;
+    check("output.weight", &[d, vocab])?;
+    check("output_norm.weight", &[d])?;
+    for i in 0..layers {
+        let tensor = |suffix: &str, dims: &[u64]| check(&format!("blk.{i}.{suffix}.weight"), dims);
+        tensor("attn_norm", &[d])?;
+        tensor("ffn_norm", &[d])?;
+        tensor("attn_q_norm", &[hd])?;
+        tensor("attn_k_norm", &[hd])?;
+        tensor("attn_q", &[d, q])?;
+        tensor("attn_k", &[d, k])?;
+        tensor("attn_v", &[d, k])?;
+        tensor("attn_output", &[q, d])?;
+        tensor("ffn_gate_inp", &[d, e])?;
+        tensor("ffn_gate_exps", &[d, ff, e])?;
+        tensor("ffn_up_exps", &[d, ff, e])?;
+        tensor("ffn_down_exps", &[ff, d, e])?;
+    }
+    Ok(())
+}
+
 impl ModelConfig {
     pub fn from_gguf(g: &Gguf) -> anyhow::Result<ModelConfig> {
         let arch = g.get("general.architecture")?.as_str().context("general.architecture")?.to_string();
         let Some(a) = self::arch(&arch) else {
             ensure!(!OWN_ARCHS.contains(&arch.as_str()), "'{arch}' models run with chat, generate, bench and serve only");
-            bail!("unsupported architecture '{arch}' (supported: qwen3, qwen3moe, qwen3next, qwen35, qwen35moe, qwen4exp, flint, sensenova_loop, minicpm5_moe)")
+            bail!("unsupported architecture '{arch}' (supported: qwen3, qwen3moe, qwen3next, qwen35, qwen35moe, qwen4exp, flint, mellum, sensenova_loop, minicpm5_moe)")
         };
         let opt = |k: &str| g.meta.get(&format!("{arch}.{k}")).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let req = |k: &str| -> anyhow::Result<usize> {
@@ -389,6 +488,10 @@ impl ModelConfig {
             Ok(g.get(&key)?.as_u64().with_context(|| format!("{key}: not an integer"))? as usize)
         };
         let f = |k: &str| g.meta.get(&format!("{arch}.{k}")).and_then(|v| v.as_f32());
+        let mellum_rope = if arch == "mellum" {
+            mellum_layout(g)?;
+            Some(MellumRope::parse(g)?)
+        } else { None };
         let n_nextn = opt("nextn_predict_layers");
         let n_layer = req("block_count")? - n_nextn;
         let flags = |k: &str| -> anyhow::Result<Option<Vec<bool>>> {
@@ -496,6 +599,7 @@ impl ModelConfig {
         anyhow::ensure!(!swa.contains(&true) || n_swa > 0, "sliding-window layers without attention.sliding_window");
         let emb = g.tensors.get("token_embd.weight").context("missing tensor token_embd.weight")?;
         let c = ModelConfig {
+            mellum_rope,
             n_layer,
             n_nextn,
             n_embd,
@@ -547,6 +651,10 @@ impl ModelConfig {
             eagle3: None,
             dflash: None,
         };
+        if c.mellum_rope.is_some() {
+            ensure!(!has_delta && !c.attn_sinks && c.rope_layer.iter().all(|&v| v) && c.mrope_sections.is_none(),
+                "unsupported Mellum attention configuration");
+        }
         // Kernels divide by these and index value heads by nv / nk key heads.
         let (nk, nv) = (c.ssm_n_group, c.ssm_dt_rank);
         anyhow::ensure!(!has_delta || (nk > 0 && nv > 0 && nv % nk == 0 && c.ssm_d_inner % nv == 0),

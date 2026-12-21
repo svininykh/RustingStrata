@@ -32,6 +32,41 @@ pub fn softmax_sink(x: &mut [f32], sink: Option<f32>) {
     for v in x { *v /= s; }
 }
 
+/// YaRN for split-half (NeoX) heads. Frequencies are position-independent and shared
+/// by Q and K in every full-attention layer. The supplied gain is the final cos/sin
+/// multiplier, including any logarithmic correction already in the model metadata.
+pub struct Yarn {
+    pub inv_freq: Vec<f64>,
+    pub gain: f32,
+}
+
+impl Yarn {
+    pub fn new(dim: usize, base: f32, context: usize, factor: f32, fast: f32, slow: f32, gain: f32) -> Self {
+        let base = base as f64;
+        let pairs = dim / 2;
+        let correction = |turns: f32| pairs as f64 * (context as f64 / (std::f64::consts::TAU * turns as f64)).ln() / base.ln();
+        let low = correction(fast).floor().max(0.0);
+        let high = correction(slow).ceil().min((dim - 1) as f64);
+        let inv_freq = (0..pairs).map(|i| {
+            let ramp = ((i as f64 - low) / (high - low).max(0.001)).clamp(0.0, 1.0);
+            let freq = base.powf(-(i as f64) / pairs as f64);
+            freq * (1.0 - ramp + ramp / factor as f64)
+        }).collect();
+        Self { inv_freq, gain }
+    }
+
+    pub fn apply(&self, x: &mut [f32], pos: usize) {
+        let half = self.inv_freq.len();
+        for (i, freq) in self.inv_freq.iter().enumerate() {
+            let (sin, cos) = (pos as f64 * freq).sin_cos();
+            let (s, c) = (self.gain * sin as f32, self.gain * cos as f32);
+            let (a, b) = (x[i], x[i + half]);
+            x[i] = a * c - b * s;
+            x[i + half] = a * s + b * c;
+        }
+    }
+}
+
 /// NEOX-style rotary embedding on the first `n_rot` dims: pairs (i, i + n_rot/2).
 pub fn rope_neox(x: &mut [f32], n_rot: usize, pos: usize, base: f32) {
     let half = n_rot / 2;

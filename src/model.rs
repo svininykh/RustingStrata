@@ -38,6 +38,7 @@ pub struct Model<'a> {
     pub loras: Vec<Lora>,
     pub draft_model: Option<Box<Model<'a>>>,
     ple: Option<Ple>,
+    yarn: Option<ops::Yarn>,
     fast_matvec: bool,
     /// Fast CPU path: LoRA deltas added at run time instead of baked, keyed by the base tensor's data address.
     lora_rt: HashMap<usize, Vec<RtLora>>,
@@ -580,7 +581,9 @@ impl<'a> Model<'a> {
             w.get("output_norm.weight")?;
             None
         };
-        let mut m = Model { cfg, w, loras: Vec::new(), draft_model, ple, fast_matvec, lora_rt: HashMap::new() };
+        let yarn = cfg.mellum_rope.as_ref().map(|r| ops::Yarn::new(cfg.n_rot, cfg.rope_base,
+            r.original_context, r.factor, r.beta_fast, r.beta_slow, r.attention_factor));
+        let mut m = Model { cfg, yarn, w, loras: Vec::new(), draft_model, ple, fast_matvec, lora_rt: HashMap::new() };
         m.apply_lora(loras)?;
         Ok(m)
     }
@@ -1353,7 +1356,13 @@ impl<'a> Model<'a> {
     }
 
     /// RoPE for one head: 1-D when the model has no M-RoPE sections, otherwise `[t, y, x, z]`.
-    fn rope(&self, x: &mut [f32], kv_pos: usize, rope_pos: [i32; 4]) {
+    fn rope(&self, il: usize, x: &mut [f32], kv_pos: usize, rope_pos: [i32; 4]) {
+        if let Some(r) = &self.cfg.mellum_rope {
+            if self.cfg.swa[il] {
+                return ops::rope_neox(x, self.cfg.n_rot, kv_pos, r.local_base);
+            }
+            return self.yarn.as_ref().unwrap().apply(x, kv_pos);
+        }
         match self.cfg.mrope_sections {
             Some(sections) => ops::rope_mrope(x, self.cfg.n_rot, rope_pos, sections, self.cfg.rope_base),
             None => ops::rope_neox(x, self.cfg.n_rot, kv_pos, self.cfg.rope_base),
@@ -1396,7 +1405,7 @@ impl<'a> Model<'a> {
         let mut q = vec![0f32; nh * d];
         for i in 0..nh {
             ops::rms_norm(&qr[i * d..(i + 1) * d], &qn, c.eps, &mut q[i * d..(i + 1) * d]);
-            self.rope(&mut q[i * d..(i + 1) * d], pos, rope_pos);
+            self.rope(il, &mut q[i * d..(i + 1) * d], pos, rope_pos);
         }
         let mut score = vec![0f32; nb];
         let (mut mean, mut k) = (vec![0f32; d], vec![0f32; d]);
@@ -1406,7 +1415,7 @@ impl<'a> Model<'a> {
                 for (m, x) in mean.iter_mut().zip(&ik[t * d..(t + 1) * d]) { *m += x / QSA_POOL as f32; }
             }
             ops::rms_norm(&mean, &kn, c.eps, &mut k);
-            self.rope(&mut k, b * QSA_POOL, [(b * QSA_POOL) as i32; 4]);
+            self.rope(il, &mut k, b * QSA_POOL, [(b * QSA_POOL) as i32; 4]);
             *s = q.chunks(d).map(|qh| qh.iter().zip(&k).map(|(a, b)| a * b).sum::<f32>().max(0.0)).sum::<f32>()
                 / (d as f32).sqrt();
         }
@@ -1450,14 +1459,14 @@ impl<'a> Model<'a> {
             let qh = &mut q[i * hd..(i + 1) * hd];
             if let Some((qn, _)) = &norms { ops::rms_norm(&qg[i * qs..i * qs + hd], qn, c.eps, qh); }
             else { qh.copy_from_slice(&qg[i * qs..i * qs + hd]); }
-            if use_rope { self.rope(qh, pos, rope_pos); }
+            if use_rope { self.rope(il, qh, pos, rope_pos); }
         }
         let mut k = vec![0f32; nkv * hd];
         for i in 0..nkv {
             let kh = &mut k[i * hd..(i + 1) * hd];
             if let Some((_, kn)) = &norms { ops::rms_norm(&kraw[i * hd..(i + 1) * hd], kn, c.eps, kh); }
             else { kh.copy_from_slice(&kraw[i * hd..(i + 1) * hd]); }
-            if use_rope { self.rope(kh, pos, rope_pos); }
+            if use_rope { self.rope(il, kh, pos, rope_pos); }
         }
         kc.extend_from_slice(&k);
         vc.extend_from_slice(v);
