@@ -12,6 +12,7 @@ Which GGUF files RustingStrata runs, with which command, and what is limited per
 | Qwen3.5 / Qwen3.6, [Ternary Bonsai 2](#ternary-bonsai-2-2b-and-9b-ptq1_0) | `qwen35`, `qwen35moe` | same | sampling | |
 | Qwen3.8-Flash-Next, [Qwen4-35B-A3B](#qwen4-35b-a3b-ud-q5_k_m-395-gb) | `qwen4exp` | same | sampling | pass the first shard |
 | [MiniCPM5-15B-A2.5B](#minicpm5-15b-a25b) | `minicpm5_moe` | CUDA with `--gpu`, CPU without it | sampling | text; `--mtp 0` |
+| [Mellum 2.1 Instruct](#mellum-21-12b-a25b-instruct) | `mellum` | CPU only (omit `--gpu`) | sampling | draft; Vulkan, CUDA and HIP not yet supported |
 | SenseNova-Loop | `sensenova_loop` | same | sampling | |
 | Recursive Flint | `flint` | same | sampling | |
 | [Gemma 4](#gemma-4-26b-a4b-ud-q4_k_xl-17-gb) | `gemma4` | opens the GPU itself | greedy only | attention runs on the CPU |
@@ -82,6 +83,22 @@ The current MiniCPM5 GPU implementation requires CUDA; Vulkan and HIP are not im
 The model is text-only. The server processes each slot's prompt separately and interleaves individual decode steps. Speculative
 decoding (MTP, n-grams or the separate DSpark draft model) is not implemented for MiniCPM5. For split GGUFs, pass the
 first shard.
+
+## Mellum 2.1 12B-A2.5B Instruct
+
+CPU-only support for `JetBrains/Mellum2.1-12B-A2.5B-Instruct` (MoE, 28 layers, 64 experts / top-8, 3:1 sliding-window attention
+with window 1024 and YaRN on full-attention layers). Run without `--gpu`, for example:
+
+```bash
+rustingstrata generate --model Mellum2.1-12B-A2.5B-Instruct-Q4_K_M.gguf --prompt "Hello" --ctx 128 --threads 4 --temp 0 -n 16
+```
+
+- Vulkan, CUDA and HIP execution are not yet supported; explicit `--gpu` requests are rejected before backend initialization
+  and GPU-only servers exclude Mellum from model discovery.
+- Planned backend roadmap: CPU -> Vulkan -> CUDA.
+- Validated on the `Q4_K_M` Instruct checkpoint for short CPU generation. The Thinking variant and other checkpoints have not
+  been validated.
+- Independent end-to-end numerical parity against `llama.cpp` or Hugging Face Transformers is pending.
 
 ## Qwen models
 
