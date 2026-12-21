@@ -38,7 +38,7 @@ pub struct Model<'a> {
     pub loras: Vec<Lora>,
     pub draft_model: Option<Box<Model<'a>>>,
     ple: Option<Ple>,
-    yarn: Option<ops::Yarn>,
+    pub(crate) mellum_rope: Option<crate::config::MellumRopeTables>,
     fast_matvec: bool,
     /// Fast CPU path: LoRA deltas added at run time instead of baked, keyed by the base tensor's data address.
     lora_rt: HashMap<usize, Vec<RtLora>>,
@@ -581,9 +581,8 @@ impl<'a> Model<'a> {
             w.get("output_norm.weight")?;
             None
         };
-        let yarn = cfg.mellum_rope.as_ref().map(|r| ops::Yarn::new(cfg.n_rot, cfg.rope_base,
-            r.original_context, r.factor, r.beta_fast, r.beta_slow, r.attention_factor));
-        let mut m = Model { cfg, yarn, w, loras: Vec::new(), draft_model, ple, fast_matvec, lora_rt: HashMap::new() };
+        let mellum_rope = cfg.mellum_rope.as_ref().map(|r| r.prepare(cfg.n_rot, cfg.rope_base));
+        let mut m = Model { cfg, mellum_rope, w, loras: Vec::new(), draft_model, ple, fast_matvec, lora_rt: HashMap::new() };
         m.apply_lora(loras)?;
         Ok(m)
     }
@@ -1357,11 +1356,8 @@ impl<'a> Model<'a> {
 
     /// RoPE for one head: 1-D when the model has no M-RoPE sections, otherwise `[t, y, x, z]`.
     fn rope(&self, il: usize, x: &mut [f32], kv_pos: usize, rope_pos: [i32; 4]) {
-        if let Some(r) = &self.cfg.mellum_rope {
-            if self.cfg.swa[il] {
-                return ops::rope_neox(x, self.cfg.n_rot, kv_pos, r.local_base);
-            }
-            return self.yarn.as_ref().unwrap().apply(x, kv_pos);
+        if let Some(rope) = &self.mellum_rope {
+            return rope.for_layer(self.cfg.swa[il]).apply(x, kv_pos);
         }
         match self.cfg.mrope_sections {
             Some(sections) => ops::rope_mrope(x, self.cfg.n_rot, rope_pos, sections, self.cfg.rope_base),
