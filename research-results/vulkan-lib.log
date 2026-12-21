@@ -15,4 +15,3 @@ test vulkan::tests::vulkan_topk_rows_matches_cpu ... [15:57:55] vulkan device 0:
 ok
 
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 505 filtered out; finished in 0.30s
-

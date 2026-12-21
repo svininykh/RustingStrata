@@ -8,4 +8,3 @@ running 1 test
 test preset_tests::mellum_runner_admission_rejects_explicit_gpu_before_backend_open ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.00s
-
