@@ -1,0 +1,9 @@
+rust_token_ids [7995]
+[22:49:07] vulkan device 0: Intel(R) Iris(R) Xe Graphics (RPL-U)
+[22:49:08] note: STRATA_EXPERT_MB=128 override active (reported free device heap: 8852 MB)
+[22:49:09] GPU memory: 552 MB for weights and state (KV 7 MB for 128 tokens, prefill 209 MB); plus 31 of 1792 experts on the GPU in 122 MB
+greedy_0 6826
+greedy_1 46
+greedy_2 233
+greedy_3 75
+expert hits=14 misses=882 mailbox_writes=112 mailbox_reads=112
