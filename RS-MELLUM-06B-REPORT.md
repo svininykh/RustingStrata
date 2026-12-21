@@ -91,3 +91,5 @@ The later direct-`GpuModel` Vulkan integration and its Mellum-Tiny physical-devi
 ## VK-02 continuation
 
 Current-upstream Vulkan integration, six partial-residency Tiny runs, shader reproducibility and CLI smoke tests are documented in [vk02-results/README.md](vk02-results/README.md). Production parity and physical CUDA validation remain open.
+
+Independent short production reference and offset analysis are recorded in [vk02-results/reference-report.md](vk02-results/reference-report.md). The Tiny and CLI results stand, but production numerical discrepancies make the upstream publication decision NO-GO.

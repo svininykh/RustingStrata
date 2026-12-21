@@ -60,3 +60,7 @@ curl -sS --max-time 30 -H 'Content-Type: application/json' -d '{"model":"rs-mell
 ```
 
 A second serve smoke test corrected the small-context warm-up limitation: the same serve command with `--ctx 1024 --chunk 64` completed its 512-token warm-up and then the same local request successfully. See `cli-serve-1024.log` and `cli-serve-1024-response.json`.
+
+## Later reference results
+
+The subsequent short production and independent Tiny results supersede the earlier production-status paragraph. See [reference-report.md](reference-report.md) and the saved logits. Absolute and ordered top-five production parity is not established; the publication decision is NO-GO. No additional production inference or layer-level investigation was performed after the resource constraint.
