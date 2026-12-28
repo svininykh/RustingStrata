@@ -1402,7 +1402,7 @@ impl<'a> GpuModel<'a> {
         };
         let hcn = c.hc_n.max(1);
         let (free0, _) = gpu.mem_info()?;
-        let uma = gpu.name() == "vulkan" && gpu.mem_used().is_none();
+        let uma = gpu.is_uma();
         let (dk, nk, nv) = (c.ssm_d_state, c.ssm_n_group, c.ssm_dt_rank);
         let channels = c.ssm_d_inner + 2 * nk * dk;
         let kv = c.n_head_kv * c.head_dim;
@@ -2233,13 +2233,21 @@ impl<'a> GpuModel<'a> {
         if let Some((chunks, bytes)) = arena.summary() {
             crate::say!("dense weights: {chunks} arena chunks, {} MB of them used", bytes >> 20);
         }
+        let kv_stage_bytes = kv_stage.as_ref().map_or(0, |(k, v)| k.len() + v.len());
+        let kv_mtp_bytes = measure_kv_usage(
+            c.n_layer,
+            c.n_layer,
+            std::iter::empty(),
+            mtp_head.as_ref().and_then(|h| attn_kv_bufs(&h.layer)),
+            None,
+            |_| false,
+        )
+        .device_bytes;
+        let kv_summary = format_kv_summary(kv_usage, kv_stage_bytes, kv_mtp_bytes, kv0, ns, grow, ctx);
         crate::say!(
-            "GPU memory: {:.0} MB for weights and state (KV {:.0} MB{} for {kv0} tokens{}{}, prefill {:.0} MB){}",
+            "GPU memory: {:.0} MB for weights and state ({kv_summary}, prefill {:.0} MB){}",
             mb(free0.saturating_sub(free1)),
-            mb(kv_usage.device_bytes),
-            if kv_usage.host_bytes > 0 { format!(", host KV {:.0} MB", mb(kv_usage.host_bytes)) } else { String::new() },
-            if ns > 1 { format!(" in each of {ns} slots") } else { String::new() },
-            if grow { format!(", growing to {ctx} on demand") } else { String::new() }, mb(pf.as_ref().map_or(0, |p| p.bytes())),
+            mb(pf.as_ref().map_or(0, |p| p.bytes())),
             cache.as_ref().map_or(String::new(), |x| if x.mapped() {
                 format!("; plus {} of {} experts read in place from the model file ({:.0} MB)", x.resident_count(), x.total_experts(), mb(x.mapped_bytes()))
             } else {
@@ -7332,6 +7340,77 @@ mod tests {
         assert_eq!(usage.device_bytes, 220);
         assert_eq!(usage.host_bytes, 220);
     }
+
+    #[test]
+    fn discrete_vulkan_without_budget_is_not_uma() {
+        use crate::config::LayerKind;
+        let kinds = [LayerKind::Attn, LayerKind::Attn];
+        let usage = super::KvUsage { device_bytes: 128 << 20, host_bytes: 512 << 20 };
+
+        // Discrete Vulkan without VK_EXT_memory_budget returns mem_used() == None,
+        // so is_uma() == false must still treat host KV separately from VRAM.
+        let mut discrete = crate::gpu_arena::DeviceLedger::new(
+            4 << 30,
+            4 << 30,
+            256 << 20,
+            false,
+            crate::gpu_arena::StorageStrategy::Contiguous,
+        );
+        discrete.set_category(
+            crate::gpu_arena::BudgetCategory::KvCache,
+            usage.ledger_kv_bytes(discrete.uma),
+        );
+        discrete.update_host_memory(0, 0, 0, usage.host_bytes);
+        assert_eq!(discrete.budget.kv_cache_bytes, 128 << 20);
+        assert_eq!(discrete.host_mapped_bytes, 512 << 20);
+        assert_eq!(super::slot_state_bytes(0..2, &kinds, 0, 100, false, |il| il == 1), 100);
+
+        // Actual Vulkan UMA (igpu == true -> is_uma() == true) shares one physical pool.
+        let mut uma = crate::gpu_arena::DeviceLedger::new(
+            4 << 30,
+            4 << 30,
+            256 << 20,
+            true,
+            crate::gpu_arena::StorageStrategy::Contiguous,
+        );
+        uma.set_category(
+            crate::gpu_arena::BudgetCategory::KvCache,
+            usage.ledger_kv_bytes(uma.uma),
+        );
+        uma.update_host_memory(0, 0, 0, usage.host_bytes);
+        assert_eq!(uma.budget.kv_cache_bytes, 640 << 20);
+        assert_eq!(uma.host_mapped_bytes, 512 << 20);
+        assert_eq!(super::slot_state_bytes(0..2, &kinds, 0, 100, true, |il| il == 1), 200);
+    }
+
+    #[test]
+    fn kv_summary_reports_aggregate_device_host_staging_and_mtp_bytes() {
+        let single = super::format_kv_summary(
+            super::KvUsage { device_bytes: 256 << 20, host_bytes: 0 },
+            0,
+            0,
+            4096,
+            1,
+            false,
+            4096,
+        );
+        assert_eq!(single, "KV 256 MB total for 4096 tokens");
+
+        let multi = super::format_kv_summary(
+            super::KvUsage { device_bytes: 144 << 20, host_bytes: 1024 << 20 },
+            64 << 20,
+            16 << 20,
+            4096,
+            4,
+            false,
+            4096,
+        );
+        assert_eq!(
+            multi,
+            "KV 144 MB total incl. 64 MB staging, 16 MB MTP, host KV 1024 MB total across 4 slots, 4096 tokens/slot"
+        );
+        assert!(!multi.contains("in each of"));
+    }
 }
 
 /// `STRATA_KV_HOST=N`: the KV cache of the attention layers from block N on lives in host RAM (mapped pinned
@@ -7415,6 +7494,48 @@ fn kv_stage_sizes<'a>(
             Some((kc.first()?.len(), vc.first()?.len()))
         })
         .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
+/// Format an unambiguous aggregate KV memory summary describing total device KV (including any
+/// `kv_stage` VRAM pair and MTP head KV) and total host-RAM KV across all slots.
+fn format_kv_summary(
+    kv_usage: KvUsage,
+    stage_bytes: usize,
+    mtp_bytes: usize,
+    kv0: usize,
+    ns: usize,
+    grow: bool,
+    ctx: usize,
+) -> String {
+    let mb = |b: usize| b as f64 / 1048576.0;
+    let mut incl = Vec::new();
+    if stage_bytes > 0 {
+        incl.push(format!("{:.0} MB staging", mb(stage_bytes)));
+    }
+    if mtp_bytes > 0 {
+        incl.push(format!("{:.0} MB MTP", mb(mtp_bytes)));
+    }
+    let incl_s = if incl.is_empty() {
+        String::new()
+    } else {
+        format!(" incl. {}", incl.join(", "))
+    };
+    let host_s = if kv_usage.host_bytes > 0 {
+        format!(", host KV {:.0} MB total", mb(kv_usage.host_bytes))
+    } else {
+        String::new()
+    };
+    let span_s = if ns > 1 {
+        format!("across {ns} slots, {kv0} tokens/slot")
+    } else {
+        format!("for {kv0} tokens")
+    };
+    let grow_s = if grow {
+        format!(", growing to {ctx} on demand")
+    } else {
+        String::new()
+    };
+    format!("KV {:.0} MB total{incl_s}{host_s} {span_s}{grow_s}", mb(kv_usage.device_bytes))
 }
 
 /// Per-slot device state bytes for `--parallel` budget estimation across `range`.

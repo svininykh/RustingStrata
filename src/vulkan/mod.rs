@@ -2040,6 +2040,7 @@ impl Backend for Vk {
         let _ = p;
         Some(device_local_heaps(&self.0.mem).iter().map(|&h| b.heap_usage[h] as usize).sum())
     }
+    fn is_uma(&self) -> bool { self.0.igpu }
     fn sync(&self) -> anyhow::Result<()> { self.0.flush(&mut self.0.st()) }
 
     fn batch_overlaps(&self) -> bool { true }
