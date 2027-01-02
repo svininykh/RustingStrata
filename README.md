@@ -22,7 +22,9 @@ step and no ggml for language inference. It has a chat page and an OpenAI-compat
 
 See the [support table](docs/MODELS.md#architectures) for GPU compatibility, decoding options and model limits.
 
-## Supported codec models (10× smaller historical KV cache)
+<a id="supported-codec-models-10-smaller-historical-kv-cache"></a>
+
+## Supported codec models (10× or 20× smaller historical KV cache)
 
 [Specific Codecs on Hugging Face](https://huggingface.co/collections/rusting-studio/specific-codecs-6b380a3299d3dc65db53730f) · [How to serve with `--kv-codec`](docs/QWEN4-KV-CODEC.md)
 
@@ -31,7 +33,7 @@ See the [support table](docs/MODELS.md#architectures) for GPU compatibility, dec
 - Qwen4-35B-A3B [UD-Q6_K](https://huggingface.co/rusting-studio/Qwen4-35B-A3B-UD-Q6-K-codec)
 - [AtomicChat Qwen4-35B-A3B Uncensored](https://huggingface.co/rusting-studio/Qwen4-35B-A3B-Uncensored-codec) · IQ2_XXS, IQ2_XS, IQ3_S, IQ4_XS, Q4_K_M, Q5_K_M and Q6_K
 
-Match the codec to your GGUF. For a local GPU split, see [multi-GPU serving](docs/QWEN4-KV-CODEC.md#split-a-model-across-local-gpus). Older prompt tokens use 2 KiB each during decode, down from 20 KiB in F16.
+Match the codec to your GGUF. For a local GPU split, see [multi-GPU serving](docs/QWEN4-KV-CODEC.md#split-a-model-across-local-gpus). Older prompt tokens take 20 KiB each in FP16. The original codecs use 2 KiB (10×). Files marked **KVBits-1K** use 1 KiB (20×) and need v1.9.8 or newer. Check the accuracy results for your quant before switching.
 Codec prefill defaults to Q8. Use `--kv q4` to save more space or `--kv f16` for the original path.
 Short prompts can use more memory, and accuracy and speed can change.
 

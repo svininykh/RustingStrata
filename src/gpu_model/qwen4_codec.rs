@@ -1,4 +1,4 @@
-//! Q4SHR001 packed history for single-request Qwen4 CUDA or Vulkan decode.
+//! Qwen4 packed history for single-request Qwen4 CUDA or Vulkan decode.
 use super::{GpuModel, Mixer};
 use crate::backend::{Backend, Buf};
 use anyhow::{Context, Result, ensure};
@@ -43,14 +43,57 @@ impl Input {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Standard,
+    Compact,
+}
+impl Layout {
+    const fn global(self) -> usize {
+        match self {
+            Self::Standard => 256,
+            Self::Compact => 128,
+        }
+    }
+    const fn pair(self) -> usize {
+        3 * self.global()
+    }
+    const fn rank(self) -> usize {
+        self.global() + self.pair()
+    }
+    const fn code_bytes(self) -> usize {
+        (self.global() + 5 * self.pair()) / 2
+    }
+    const fn decoder(self) -> usize {
+        4 * PLANES * WIDTH * (1 + self.rank())
+    }
+    const fn size(self) -> usize {
+        self.decoder() + 4 * (PLANES * WIDTH * self.rank() + 5 * self.global() * self.pair())
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "Q4SHR001",
+            Self::Compact => "Q4SHR002",
+        }
+    }
+}
+
 pub struct Codec {
+    layout: Layout,
     data: Vec<u8>,
     fingerprint: (u64, u64),
 }
 impl Codec {
+    pub fn format(&self) -> &'static str {
+        self.layout.name()
+    }
+    pub fn code_bytes(&self) -> usize {
+        self.layout.code_bytes()
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         ensure!(
-            path.metadata()?.len() <= (shared::SIZE + (1 << 20) + 32) as u64,
+            path.metadata()?.len() <= (Layout::Standard.size() + (1 << 20) + 32) as u64,
             "oversized Qwen4 codec"
         );
         let bytes = std::fs::read(path)?;
@@ -60,8 +103,8 @@ impl Codec {
             .context("missing codec header")?
             + 1;
         ensure!(
-            bytes.len() == start + shared::SIZE + 32,
-            "--kv-codec needs a Q4SHR001 codec"
+            start <= 1 << 20 && bytes.len() >= start + 32,
+            "invalid codec header length"
         );
         let (body, hash) = bytes.split_at(bytes.len() - 32);
         ensure!(
@@ -70,11 +113,15 @@ impl Codec {
         );
         let header: Value = serde_json::from_slice(&body[..start])?;
         let job = &header["job"];
+        let layout = [Layout::Standard, Layout::Compact]
+            .into_iter()
+            .find(|l| header["format"] == l.name())
+            .context("unsupported Qwen4 codec format")?;
         ensure!(
-            header["format"] == "Q4SHR001"
-                && header["code_bytes"] == 2048
-                && header["global"] == 256
-                && header["pair"] == 768
+            body.len() == start + layout.size()
+                && header["code_bytes"] == layout.code_bytes()
+                && header["global"] == layout.global()
+                && header["pair"] == layout.pair()
                 && job["n_rot"] == 64
                 && job["rope_base"] == 10000000.0
                 && job["format"] == "KVROWS01"
@@ -91,6 +138,7 @@ impl Codec {
             "nonfinite codec"
         );
         Ok(Self {
+            layout,
             data,
             fingerprint: serde_json::from_value(job["gguf_header"].clone())?,
         })
@@ -106,23 +154,28 @@ impl Codec {
 
 enum Program {
     Cuda(Arc<CudaStream>, Arc<cudarc::driver::CudaModule>),
-    Vulkan,
+    Vulkan(Layout),
 }
 enum Kernel {
     Cuda(Arc<CudaStream>, CudaFunction),
     Vulkan(&'static str),
 }
 impl Program {
-    fn new(g: &dyn Backend) -> Result<Self> {
+    fn new(g: &dyn Backend, layout: Layout) -> Result<Self> {
         if g.vulkan_device().is_some() {
-            return Ok(Self::Vulkan);
+            return Ok(Self::Vulkan(layout));
         }
         let gpu = g
             .cuda_device()
-            .context("Q4SHR001 requires CUDA or Vulkan")?;
+            .context("Qwen4 codec requires CUDA or Vulkan")?;
         let cc = gpu.ctx.compute_capability()?;
         let module = gpu.ctx.load_module(crate::cuda::ptx(
-            include_str!("../cuda/qwen4_shared.cu"),
+            match layout {
+                Layout::Compact => {
+                    concat!("#define KV_1K 1\n", include_str!("../cuda/qwen4_shared.cu"))
+                }
+                Layout::Standard => include_str!("../cuda/qwen4_shared.cu"),
+            },
             &format!("sm_{}{}", cc.0, cc.1),
             cc,
         )?)?;
@@ -131,7 +184,16 @@ impl Program {
     fn load_function(&self, name: &'static str) -> Result<Kernel> {
         Ok(match self {
             Self::Cuda(s, m) => Kernel::Cuda(s.clone(), m.load_function(name)?),
-            Self::Vulkan => Kernel::Vulkan(name),
+            Self::Vulkan(Layout::Compact) => Kernel::Vulkan(match name {
+                "shared_fold" => "shared_fold_1k",
+                "shared_global" => "shared_global_1k",
+                "shared_merge" => "shared_merge_1k",
+                "shared_output" => "shared_output_1k",
+                "shared_pool" => "shared_pool_1k",
+                "shared_scores" => "shared_scores_1k",
+                _ => name,
+            }),
+            Self::Vulkan(Layout::Standard) => Kernel::Vulkan(name),
         })
     }
 }
@@ -328,7 +390,7 @@ impl GpuModel<'_> {
             // be released. Borrow expert slots for that peak when necessary.
             // The default load margin already covers small prompts. Do not
             // rebuild multi-GiB pools to reserve that space a second time.
-            let keep = shared::packing_reserve(m.pos)
+            let keep = shared::packing_reserve(m.pos, codec.layout)
                 + if crate::backend::margin_floor() || m.pos >= 131_072 {
                     m.vram_margin
                 } else {

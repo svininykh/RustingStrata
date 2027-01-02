@@ -7655,9 +7655,9 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
         let Runner::Gpu(gpu) = &r else { anyhow::bail!("--kv-codec requires CUDA or Vulkan") };
         gpu.validate_codec(codec)?;
         if gpu.parts().count() > 1 {
-            say!("KV codec: Q4SHR001, local layer split with replicated bands, fresh {} prefill per request", engine.kv);
+            say!("KV codec: {}, local layer split with replicated bands, fresh {} prefill per request", codec.format(), engine.kv);
         } else {
-            say!("KV codec: Q4SHR001, 2048 bytes per historical token, fresh {} prefill per request", engine.kv);
+            say!("KV codec: {}, {} bytes per historical token, fresh {} prefill per request", codec.format(), codec.code_bytes(), engine.kv);
         }
     }
     // Serving decodes one reply after a (usually cached) prompt: follow the reply's routing, not the prompt's.

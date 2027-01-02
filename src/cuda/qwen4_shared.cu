@@ -18,8 +18,15 @@ extern "C" __global__ void shared_append(const float *row,H *exact,const int *st
     exact[(4+step[0]-base)*512+i]=to_half(row[i]);
 }
 
-// Q4SHR001: 256 coordinates common to all ten attention layers and
-// 768 residual coordinates per consecutive pair. One code per position.
+// One shared code and five residual bands. Each layer reads one band.
+#ifdef KV_1K
+#define GLOBAL_BYTES 64
+#else
+#define GLOBAL_BYTES 128
+#endif
+#define PAIR_BYTES (3*GLOBAL_BYTES)
+#define RANK (8*GLOBAL_BYTES)
+#define STRIDE (RANK+257)
 // Qwen4 uses a fixed RoPE base. Store the double-precision CUDA values
 // of pow(1.e7, -lane / 32.) once instead of repeating it per position.
 __device__ static const double rope_frequency[32] = {
@@ -71,8 +78,8 @@ extern "C" __global__ void shared_pack(const float *src,U *dst,int start,unsigne
 }
 __device__ float level(int v){return (v&15)*2-15;}
 extern "C" __global__ void shared_global(const U *src,float *dst,int start) {
-    int j=blockIdx.x*128+threadIdx.x;
-    U b=src[(start-4)*128+j];
+    int j=blockIdx.x*GLOBAL_BYTES+threadIdx.x;
+    U b=src[(start-4)*GLOBAL_BYTES+j];
     dst[2*j]=level(b);
     dst[2*j+1]=level(b>>4);
 }
@@ -89,7 +96,7 @@ __device__ int exact_index(int p,int base){
     return p<4?p:(p>=base?p-base+4:-1);
 }
 __device__ U code(const U *global,const U *local,int p,int j) {
-    return j<128?global[(p-4)*128+j]:local[(p-4)*384+j-128];
+    return j<GLOBAL_BYTES?global[(p-4)*GLOBAL_BYTES+j]:local[(p-4)*PAIR_BYTES+j-GLOBAL_BYTES];
 }
 
 // Fold the key decoder through the query once per head.
@@ -106,7 +113,7 @@ extern "C" __global__ void shared_fold(const float *q,const float *wk,float *fol
     #pragma unroll
     for(int r=0;r<4;r++)if(start+r<heads/2){
         float x=sum32(v[r]);
-        if(!lane)fold[(h+r)*1024+k]=x;
+        if(!lane)fold[(h+r)*RANK+k]=x;
     }
 }
 // All query heads use the same RoPE angles at a selected position.
@@ -139,12 +146,12 @@ extern "C" __global__ void shared_scores(const float *q,const float *fold,const 
     }else{
         // A pair of heads shares the gather, nibble conversion and RoPE.
         #pragma unroll
-        for(int j=lane;j<512;j+=32){
+        for(int j=lane;j<RANK/2;j+=32){
             U b=code(global,local,p,j);
             float lo=level(b),hi=level(b>>4);
-            const float2 *row=(const float2*)fold+h*512+j;
+            const float2 *row=(const float2*)fold+h*(RANK/2)+j;
             v+=row[0].x*lo+row[0].y*hi;
-            if(next)w+=row[512].x*lo+row[512].y*hi;
+            if(next)w+=row[RANK/2].x*lo+row[RANK/2].y*hi;
         }
         float2 sc=angles[32*t+lane];
         const float *m=mean+g*256;
@@ -218,49 +225,53 @@ extern "C" __global__ void shared_pool(const float *scores,const U *global,const
             y[0]+=weight[0][t]*value;
             if(next)y[1]+=weight[1][t]*value;
         }else{
-            // Each warp stays in one band. The second byte always belongs
-            // to the local band, whose first 128 bytes follow the global band.
-            const U *src=i<128?global:local;
-            int width=i<128?128:384;
-            U l=src[(p-4)*width+(i&127)],u=local[(p-4)*384+128+i];
+            U l=code(global,local,p,i);
+#ifndef KV_1K
+            U u=code(global,local,p,256+i);
+#endif
             #pragma unroll
             for(int j=0;j<2;j++)if(j==0 || next){
                 float w=weight[j][t];
                 a[j]+=w*level(l);b[j]+=w*level(l>>4);
+#ifndef KV_1K
                 c[j]+=w*level(u);d[j]+=w*level(u>>4);
+#endif
                 mass[j]+=w;
             }
         }
     }
     #pragma unroll
     for(int j=0;j<2;j++)if(j==0 || next){
-        float *dst=partial+((h+j)*17+blockIdx.x)*1281;
-        dst[2*i]=a[j];dst[2*i+1]=b[j];dst[512+2*i]=c[j];dst[513+2*i]=d[j];
-        dst[1024+i]=y[j];
-        if(!i)dst[1280]=mass[j];
+        float *dst=partial+((h+j)*17+blockIdx.x)*STRIDE;
+        dst[2*i]=a[j];dst[2*i+1]=b[j];
+#ifndef KV_1K
+        dst[512+2*i]=c[j];dst[513+2*i]=d[j];
+#endif
+        dst[RANK+i]=y[j];
+        if(!i)dst[(STRIDE-1)]=mass[j];
     }
 }
 extern "C" __global__ void shared_merge(const float *partial,float *u){
     int j=blockIdx.x*256+threadIdx.x,h=blockIdx.y;
-    if(j>=1281)return;
+    if(j>=STRIDE)return;
     float x=0;
-    for(int r=0;r<17;r++)x+=partial[(h*17+r)*1281+j];
-    u[h*1281+j]=x;
+    for(int r=0;r<17;r++)x+=partial[(h*17+r)*STRIDE+j];
+    u[h*STRIDE+j]=x;
 }
 extern "C" __global__ void shared_output(const float *u,const float *wv,const float *mean,
     const float *gate,float *out,int heads){
     int g=blockIdx.y%2, start=(blockIdx.y/2)*4, h=g*(heads/2)+start;
     int i=blockIdx.x*8+threadIdx.x/32,lane=threadIdx.x%32,j=g*256+i;
     float v[4]={};
-    for(int k=lane;k<1024;k+=32){
-        float w=wv[1024*j+k];
+    for(int k=lane;k<RANK;k+=32){
+        float w=wv[RANK*j+k];
         #pragma unroll
-        for(int r=0;r<4;r++)if(start+r<heads/2)v[r]+=u[1281*(h+r)+k]*w;
+        for(int r=0;r<4;r++)if(start+r<heads/2)v[r]+=u[STRIDE*(h+r)+k]*w;
     }
     #pragma unroll
     for(int r=0;r<4;r++)if(start+r<heads/2){
         float x=sum32(v[r]);
-        const float *row=u+1281*(h+r);
-        if(!lane)out[(h+r)*256+i]=(x+row[1280]*mean[j]+row[1024+i])/(1.f+expf(-gate[(h+r)*512+256+i]));
+        const float *row=u+STRIDE*(h+r);
+        if(!lane)out[(h+r)*256+i]=(x+row[(STRIDE-1)]*mean[j]+row[RANK+i])/(1.f+expf(-gate[(h+r)*512+256+i]));
     }
 }

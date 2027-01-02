@@ -23,9 +23,26 @@ For Unsloth weights, use the matching UD codec below.
 | UD-Q5_K_M | [qwen4-35b-a3b-ud-q5-k-m.kvb](https://huggingface.co/rusting-studio/Qwen4-35B-A3B-UD-Q5-K-M-codec) |
 | UD-Q6_K | [qwen4-35b-a3b-ud-q6-k.kvb](https://huggingface.co/rusting-studio/Qwen4-35B-A3B-UD-Q6-K-codec) |
 
+## Choose the cache size
+
+| Codec file | History per token | Relative to FP16 | Minimum version |
+|---|---:|---:|---|
+| Original `.kvb` | 2 KiB | 10× smaller | v1.9.7 |
+| `*-KVBits-1K.kvb` | 1 KiB | 20× smaller | v1.9.8 |
+
+Where both are available, use the same command and change only the
+`--kv-codec` path. RustingStrata detects the format and checks the GGUF
+header. The original codec gives the encoder more room to preserve detail.
+Try KVBits-1K when decode memory is tight. Both are lossy. Compare them on
+your own prompts, especially for retrieval.
+
+The ratios describe older prompt entries on one device. The model weights,
+prefill cache, attention index, codec matrices, scratch buffers and recent
+entries have separate costs. A smaller file does not guarantee faster decode.
+
 ## Start the server
 
-Download [RustingStrata v1.9.7](https://github.com/RustingStudio/RustingStrata/releases/tag/v1.9.7) or newer.
+Download [RustingStrata v1.9.8](https://github.com/RustingStudio/RustingStrata/releases/tag/v1.9.8) or newer.
 On Linux, run `chmod +x rustingstrata-linux-x86_64` and use `./rustingstrata-linux-x86_64`
 in place of `rustingstrata` below. On Windows, use `.\rustingstrata-windows-x86_64.exe`.
 
@@ -65,8 +82,9 @@ rustingstrata serve --backend cuda --device 0,1 --split 50,50 \
 For Vulkan use `--backend vulkan`. This experimental path uses the same
 codec on every device. Keep both shards together on the host. The server
 moves partial projections through host RAM during packing. Each GPU with
-attention layers keeps the shared 128-byte code per older token, its own
-decoder weights and any 384-byte bands its layers need. A band spanning
+attention layers keeps the shared code per older token, its own decoder
+weights and the bands its layers need. The original format uses 128 bytes
+for the shared code and 384 per band. KVBits-1K uses 64 and 192. A band spanning
 a split lives on both GPUs. The server reports the combined allocation.
 Allow extra space on each GPU for packing. Expert cache expansion with
 `STRATA_CODEC_EXPERTS` currently applies only to single-device runs.
@@ -88,14 +106,14 @@ the cache used while reading the prompt. With `--kv-codec` the default is Q8.
 
 After prefill the encoder reads those buffers directly in tiles of up to
 1,024 positions. Q8 and Q4 never expand into a full F16 cache. The encoder
-packs older positions into 2,048 bytes each. It copies the first four and
+packs older positions into 2,048 or 1,024 bytes each. It copies the first four and
 last 128 positions into F16 for decode. This preserves the precision of
 the prefill cache, including any quantization error. Reply tokens use F16.
 Prompts of 132 tokens or fewer use the selected cache without packing.
 
 ### Experimental rolling compression
 
-In a build from main, set `STRATA_CODEC_ROLLING=1` on
+With v1.9.8 or newer, set `STRATA_CODEC_ROLLING=1` on
 one CUDA GPU. After each 1,024 new positions, the next decode step packs
 the oldest 1,024 entries of the FP16 suffix. The first four and newest 128
 remain in FP16. This also applies to the last 128 entries of the original

@@ -7,5 +7,5 @@ void main(){
     float v=0;
     for(uint i=LANE;i<256;i+=32) v+=p.wk.v[k*512+g*256+i]*p.q.v[h*256+i];
     v=warp_sum(v);
-    if(LANE==0) p.folded.v[h*1024+k]=v;
+    if(LANE==0) p.folded.v[h*KV_RANK+k]=v;
 }

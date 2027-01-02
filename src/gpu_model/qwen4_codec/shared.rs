@@ -1,24 +1,22 @@
 //! Direct two-pass QSA over a global code and five pair bands.
 use super::*;
 
-const G: usize = 256;
-const B: usize = 768;
 const W: usize = PLANES * WIDTH;
-const DEC: usize = 4 * W * (1 + G + B);
-pub(super) const SIZE: usize = DEC + 4 * (W * (G + B) + 5 * G * B);
 const TILE: usize = 1024;
 const CELLS: usize = 2052;
 
-pub(super) fn packing_reserve(pos: usize) -> usize {
+pub(super) fn packing_reserve(pos: usize, layout: Layout) -> usize {
     // All weights, the global and first residual bands, two projection
     // tiles, the initial reply buffers, and room for the BLAS workspace.
-    SIZE + (pos - SINKS - TAIL) * (G + B) / 2
-        + TILE * (WIDTH + B) * 4
+    layout.size()
+        + (pos - SINKS - TAIL) * layout.rank() / 2
+        + TILE * (WIDTH + layout.pair()) * 4
         + (SINKS + TAIL + 256) * ROW * PLANES
         + (128 << 20)
 }
 
 pub(in crate::gpu_model) struct Direct {
+    layout: Layout,
     first_attention: usize,
     fold: Kernel,
     phases: Kernel,
@@ -58,6 +56,7 @@ struct Encoder<'a> {
 // One encoder per stage that owns attention layers. All tensor addresses
 // passed to a kernel belong to that kernel's device.
 struct Stage<'a> {
+    layout: Layout,
     g: &'a dyn Backend,
     module: Program,
     enc: Encoder<'a>,
@@ -76,27 +75,35 @@ impl<'a> Stage<'a> {
         base: usize,
         first: usize,
     ) -> Result<Self> {
-        let module = Program::new(g)?;
-        let weights = g.alloc(DEC)?;
-        g.put(&data[..DEC], &weights, 0)?;
+        let layout = if data.len() == Layout::Compact.size() {
+            Layout::Compact
+        } else {
+            Layout::Standard
+        };
+        ensure!(data.len() == layout.size(), "invalid codec matrix size");
+        let decoder = layout.decoder();
+        let module = Program::new(g, layout)?;
+        let weights = g.alloc(decoder)?;
+        g.put(&data[..decoder], &weights, 0)?;
         let enc = Encoder {
             input,
             keep: module.load_function("shared_keep")?,
             project: match &module {
                 Program::Cuda(stream, _) => Projector::Cuda(CudaBlas::new(stream.clone())?),
-                Program::Vulkan => Projector::Vulkan(g.vulkan_device().unwrap()),
+                Program::Vulkan(_) => Projector::Vulkan(g.vulkan_device().unwrap()),
             },
             center: module.load_function("shared_center")?,
             center_arg: input.mode,
             pack: module.load_function("shared_pack")?,
             unpack: module.load_function("shared_global")?,
-            weights: g.alloc(SIZE - DEC)?,
+            weights: g.alloc(layout.size() - decoder)?,
             x: g.alloc(TILE * WIDTH * 4)?,
-            z: g.alloc(TILE * B * 4)?,
+            z: g.alloc(TILE * layout.pair() * 4)?,
         };
-        g.put(&data[DEC..], &enc.weights, 0)?;
-        let global = g.alloc((base - SINKS) * G / 2)?;
+        g.put(&data[decoder..], &enc.weights, 0)?;
+        let global = g.alloc((base - SINKS) * layout.global() / 2)?;
         Ok(Self {
+            layout,
             g,
             module,
             enc,
@@ -138,6 +145,7 @@ impl<'a> Stage<'a> {
         let mut d = Direct::new(
             self.g,
             &self.module,
+            self.layout,
             self.weights,
             self.global,
             self.bands,
@@ -160,7 +168,9 @@ fn encode(
     band: Option<usize>,
     base: usize,
 ) -> Result<()> {
-    let rank = if band.is_some() { B } else { G };
+    let layout = stages[0].layout;
+    let (global, pair_rank) = (layout.global(), layout.pair());
+    let rank = if band.is_some() { pair_rank } else { global };
     let first = band.unwrap_or(0) * 4;
     let end = if band.is_some() { first + 4 } else { PLANES };
     let start_device = owners[first];
@@ -177,14 +187,15 @@ fn encode(
                 unpack,
                 rows,
                 1,
-                128,
+                global / 2,
                 stage.global.addr(),
                 enc.x.addr(),
                 start as i32
             );
-            let corr = enc.weights.addr() + (4 * (W * (G + B) + pair * G * B)) as u64;
+            let corr =
+                enc.weights.addr() + (4 * (W * layout.rank() + pair * global * pair_rank)) as u64;
             enc.project
-                .project(corr, enc.x.addr(), enc.z.addr(), rows, G, B)?;
+                .project(corr, enc.x.addr(), enc.z.addr(), rows, global, pair_rank)?;
         }
         let mut prev = start_device;
         for p in first..end {
@@ -211,9 +222,9 @@ fn encode(
                 enc.center_arg
             );
             let offset = if band.is_some() {
-                W * G + p * WIDTH * B
+                W * global + p * WIDTH * pair_rank
             } else {
-                p * WIDTH * G
+                p * WIDTH * global
             };
             enc.project.matmul(
                 enc.weights.addr() + (4 * offset) as u64,
@@ -306,7 +317,9 @@ pub(super) fn compact(model: &mut GpuModel<'_>, data: &[u8], input: Input) -> Re
     for pair in 0..5 {
         let devices = owners[4 * pair]..=owners[4 * pair + 3];
         for stage in &mut stages[devices.clone()] {
-            stage.bands.push(stage.g.alloc((base - SINKS) * B / 2)?);
+            stage
+                .bands
+                .push(stage.g.alloc((base - SINKS) * stage.layout.pair() / 2)?);
         }
         encode(&stages, &owners, &src, Some(pair), base)?;
         for stage in &stages[devices.clone()] {
@@ -340,6 +353,7 @@ impl Direct {
     fn new(
         g: &dyn Backend,
         module: &Program,
+        layout: Layout,
         weights: Buf,
         global: Buf,
         bands: Vec<Buf>,
@@ -348,6 +362,7 @@ impl Direct {
         heads: usize,
     ) -> Result<Self> {
         Ok(Self {
+            layout,
             first_attention: 0,
             fold: module.load_function("shared_fold")?,
             phases: module.load_function("shared_phases")?,
@@ -362,10 +377,10 @@ impl Direct {
             global,
             bands,
             exact,
-            query: g.alloc(heads * 1024 * 4)?,
+            query: g.alloc(heads * layout.rank() * 4)?,
             logits: g.alloc(heads * CELLS * 4)?,
-            parts: g.alloc(heads * 17 * 1281 * 4)?,
-            pooled: g.alloc(heads * 1281 * 4)?,
+            parts: g.alloc(heads * 17 * (layout.rank() + 257) * 4)?,
+            pooled: g.alloc(heads * (layout.rank() + 257) * 4)?,
             base: base as i32,
             heads: heads as i32,
         })
@@ -406,14 +421,14 @@ impl Direct {
         let ek = self.exact[2 * local].addr();
         let ev = self.exact[2 * local + 1].addr();
         let mk = self.weights.addr() + (2 * i * WIDTH * 4) as u64;
-        let wk = self.weights.addr() + ((W + 2 * i * WIDTH * 1024) * 4) as u64;
+        let wk = self.weights.addr() + ((W + 2 * i * WIDTH * self.layout.rank()) * 4) as u64;
         launch!(self, g, append, 2, 1, 256, k, ek, step, self.base);
         launch!(self, g, append, 2, 1, 256, v, ev, step, self.base);
         launch!(
             self,
             g,
             fold,
-            128,
+            self.layout.rank() / 8,
             groups,
             256,
             q,
@@ -485,7 +500,7 @@ impl Direct {
             self,
             g,
             merge,
-            6,
+            (self.layout.rank() + 257).div_ceil(256),
             heads,
             256,
             self.parts.addr(),
@@ -499,7 +514,7 @@ impl Direct {
             groups,
             256,
             self.pooled.addr(),
-            wk + (WIDTH * 1024 * 4) as u64,
+            wk + (WIDTH * self.layout.rank() * 4) as u64,
             mk + (WIDTH * 4) as u64,
             gate,
             out,
@@ -539,7 +554,7 @@ impl Direct {
         let owners = [0; PLANES];
         for band in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
             if band.is_some() {
-                stage.bands.push(g.alloc(TILE * B / 2)?);
+                stage.bands.push(g.alloc(TILE * self.layout.pair() / 2)?);
             }
             encode(
                 std::slice::from_ref(&stage),
@@ -617,7 +632,7 @@ impl Direct {
 #[ignore = "requires CUDA and NVRTC"]
 fn cuda_phases_match_qwen4_rope() -> Result<()> {
     let g: &dyn Backend = &crate::cuda::Gpu::new(0)?;
-    let module = Program::new(g)?;
+    let module = Program::new(g, Layout::Standard)?;
     struct Phases {
         phases: Kernel,
     }
@@ -744,14 +759,25 @@ fn check_inputs(g: &dyn Backend, module: &Program) -> Result<()> {
 
 #[cfg(test)]
 fn check_attention(g: &dyn Backend) -> Result<()> {
-    let module = Program::new(g)?;
+    for layout in [Layout::Standard, Layout::Compact] {
+        check_layout(g, layout)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_layout(g: &dyn Backend, layout: Layout) -> Result<()> {
+    let module = Program::new(g, layout)?;
+    let rank = layout.rank();
+    let global_bytes = layout.global() / 2;
+    let pair_bytes = layout.pair() / 2;
     check_inputs(g, &module)?;
     let upload = |x: &[f32]| -> Result<Buf> {
         let b = g.alloc(x.len() * 4)?;
         g.put(x, &b, 0)?;
         Ok(b)
     };
-    let mut w = vec![0f32; W + 2 * WIDTH * 1024];
+    let mut w = vec![0f32; W + 2 * WIDTH * rank];
     // Five heads per KV group exercises both full and partial CUDA tiles.
     const HEADS: usize = 10;
     let mut q = vec![0f32; HEADS * 256];
@@ -762,19 +788,28 @@ fn check_attention(g: &dyn Backend) -> Result<()> {
         w[j] = 0.5;
         w[WIDTH + j] = 2.;
         w[W + j] = 0.1;
-        w[W + 257 * WIDTH + j] = 0.2;
-        w[W + WIDTH * 1024 + j * 1024 + 1] = 1.;
-        w[W + WIDTH * 1024 + j * 1024 + 1023] = 2.;
+        w[W + (layout.global() + 1) * WIDTH + j] = 0.2;
+        w[W + WIDTH * rank + j * rank + 1] = 1.;
+        w[W + WIDTH * rank + j * rank + rank - 1] = 2.;
     }
-    let global = g.alloc(256)?;
-    g.put(&[vec![0x87u8; 128], vec![0x78; 128]].concat(), &global, 0)?;
-    let local = g.alloc(768)?;
-    g.put(&[vec![0x97u8; 384], vec![0x68; 384]].concat(), &local, 0)?;
+    let global = g.alloc(global_bytes * 2)?;
+    g.put(
+        &[vec![0x87u8; global_bytes], vec![0x78; global_bytes]].concat(),
+        &global,
+        0,
+    )?;
+    let local = g.alloc(pair_bytes * 2)?;
+    g.put(
+        &[vec![0x97u8; pair_bytes], vec![0x68; pair_bytes]].concat(),
+        &local,
+        0,
+    )?;
     let exact = g.alloc(6 * ROW)?;
     g.put(&vec![0u16; 6 * WIDTH], &exact, 0)?;
     let d = Direct::new(
         g,
         &module,
+        layout,
         upload(&w)?,
         global,
         vec![local],
@@ -868,17 +903,31 @@ fn split_projection_matches_single_device() -> Result<()> {
         .unwrap_or(0);
     let g: &dyn Backend = &crate::cuda::Gpu::new(0)?;
     let h: &dyn Backend = &crate::cuda::Gpu::new(other)?;
+    for layout in [Layout::Standard, Layout::Compact] {
+        check_split(g, h, layout)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_split(g: &dyn Backend, h: &dyn Backend, layout: Layout) -> Result<()> {
     let input = Input {
         mode: 0,
         bytes: ROW,
     };
     let base = SINKS + TILE + 3;
-    let mut data = vec![0u8; SIZE];
+    let mut data = vec![0u8; layout.size()];
     // Exactly representable coefficients exercise both sides of the split.
     for p in 0..PLANES {
-        for (start, rank) in [(p * WIDTH * G, G), (W * G + p * WIDTH * B, B)] {
+        for (start, rank) in [
+            (p * WIDTH * layout.global(), layout.global()),
+            (
+                W * layout.global() + p * WIDTH * layout.pair(),
+                layout.pair(),
+            ),
+        ] {
             for j in 0..rank {
-                let offset = DEC + 4 * (start + (j % WIDTH) * rank + j);
+                let offset = layout.decoder() + 4 * (start + (j % WIDTH) * rank + j);
                 data[offset..offset + 4].copy_from_slice(&0.25f32.to_le_bytes());
             }
         }
@@ -916,7 +965,9 @@ fn split_projection_matches_single_device() -> Result<()> {
     encode(&split, &owners, &parts, None, base)?;
     // The pair of attention layers 19 and 23 crosses the 50/50 boundary.
     for stage in single.iter_mut().chain(&mut split) {
-        stage.bands.push(stage.g.alloc((base - SINKS) * B / 2)?);
+        stage
+            .bands
+            .push(stage.g.alloc((base - SINKS) * layout.pair() / 2)?);
     }
     encode(&single, &[0; PLANES], &whole, Some(2), base)?;
     encode(&split, &owners, &parts, Some(2), base)?;
@@ -937,7 +988,15 @@ fn split_projection_matches_single_device() -> Result<()> {
 #[ignore = "requires CUDA and NVRTC"]
 fn rolling_matches_one_shot_with_absolute_rope() -> Result<()> {
     let g: &dyn Backend = &crate::cuda::Gpu::new(0)?;
-    let mut data = vec![0u8; SIZE];
+    for layout in [Layout::Standard, Layout::Compact] {
+        check_rolling(g, layout)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_rolling(g: &dyn Backend, layout: Layout) -> Result<()> {
+    let mut data = vec![0u8; layout.size()];
     let mut src = Vec::new();
     let base = SINKS + TILE;
     let end = base + 2 * TILE;
@@ -945,9 +1004,15 @@ fn rolling_matches_one_shot_with_absolute_rope() -> Result<()> {
         // Nonzero means make a position reset visible in the packed keys.
         let bias = (p * WIDTH) * 4;
         data[bias..bias + 4].copy_from_slice(&0.75f32.to_le_bytes());
-        for (start, rank) in [(p * WIDTH * G, G), (W * G + p * WIDTH * B, B)] {
+        for (start, rank) in [
+            (p * WIDTH * layout.global(), layout.global()),
+            (
+                W * layout.global() + p * WIDTH * layout.pair(),
+                layout.pair(),
+            ),
+        ] {
             for j in 0..rank {
-                let offset = DEC + 4 * (start + (j % WIDTH) * rank + j);
+                let offset = layout.decoder() + 4 * (start + (j % WIDTH) * rank + j);
                 data[offset..offset + 4].copy_from_slice(&0.5f32.to_le_bytes());
             }
         }
@@ -980,7 +1045,9 @@ fn rolling_matches_one_shot_with_absolute_rope() -> Result<()> {
             until,
         )?;
         for pair in 0..5 {
-            stage.bands.push(g.alloc((until - SINKS) * B / 2)?);
+            stage
+                .bands
+                .push(g.alloc((until - SINKS) * layout.pair() / 2)?);
             encode(
                 std::slice::from_ref(&stage),
                 &[0; PLANES],
@@ -1030,4 +1097,17 @@ fn rolling_matches_one_shot_with_absolute_rope() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn shared_codec_layouts() {
+    for (layout, bytes, payload) in [
+        (Layout::Standard, 2048, 87859200),
+        (Layout::Compact, 1024, 42967040),
+    ] {
+        assert_eq!(layout.code_bytes(), bytes);
+        assert_eq!(layout.size(), payload);
+        assert_eq!(layout.global() + 5 * layout.pair(), 2 * bytes);
+        assert_eq!(layout.rank() % 256, 0);
+    }
 }
