@@ -2795,14 +2795,28 @@ impl<'a> GpuModel<'a> {
         let moe_layers: Vec<usize> = range.clone().filter(|&il| c.is_moe_layer(il)).collect();
         let hc_cnt = if c.hc_n > 0 { Some(gpu.zeros::<u32>(HC_CNT)?) } else { None };
         let host_exp = if pin_guard.cache.is_some() && !moe_layers.is_empty() { HostShare::new(m, &*gpu, &moe_layers)? } else { None };
+        let partial_stream = stream_handoff && pin_guard.cache.as_ref()
+            .is_some_and(|cache| cache.can_resize_pools() && !cache.fully_resident());
+        if partial_stream {
+            gpu.enable_moe_stream_sync_handoff();
+        }
         // SAFETY: `m: &'a Model<'a>` is borrowed for `'a`, keeping `*m` alive and at a stable address
         // while `GpuModel<'a>` lives; `GpuModel::drop` stops and joins `self.worker` before backend
         // teardown and before `'a` ends, and any early error in `load_part` drops `worker` before returning.
-        let worker = if !moe_layers.is_empty() { Some(unsafe { CpuWorker::new(m, &*gpu, moe_layers)? }) } else { None };
+        let worker = if moe_layers.is_empty() {
+            None
+        } else {
+            Some(unsafe { CpuWorker::new(m, &*gpu, moe_layers) }.with_context(|| {
+                if partial_stream { "initializing the explicit streaming expert worker and mailbox" } else { "initializing the expert worker" }
+            })?)
+        };
         if let Some(ds) = &dense_stream && c.is_moe() {
             Self::check_moe_stream_cache(m, &*gpu, ds.config, pin_guard.cache.as_ref(), worker.is_some())?;
-            if stream_handoff && pin_guard.cache.as_ref().is_some_and(|cache| !cache.fully_resident()) {
+            if partial_stream {
                 crate::say!("dense streaming: synchronous Vulkan explicit handoff for partial expert residency");
+                if c.hadamard.is_some() {
+                    crate::say!("dense streaming: expert-only Hadamard prefill stages missing experts on the GPU");
+                }
             }
         }
         // R3a: prefetch the next layer's experts predicted by the previous token's routing there. Disabled on gfx11xx/iGPU

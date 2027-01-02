@@ -3,4 +3,4 @@
 pub(crate) mod config;
 pub(crate) mod cpu;
 #[cfg(test)]
-mod gguf;
+pub(crate) mod gguf;

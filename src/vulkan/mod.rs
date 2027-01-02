@@ -282,7 +282,8 @@ const SPV_NOFP64: &[(&str, &[u8])] = &[
 /// The device, a scratch buffer of XQ bytes for x quantized by `quant_xq` when an op does that itself, the IQ lookup
 /// tables (`iq_tables`), the growable q8 rows for `gemmi` prefill, a fixed q8 buffer for `<= TMAX` graphed forwards,
 /// the split-K slices of batched-decode GEMMs (`SPLIT_SCR` bytes, made at first use), and the steps of the products with adapters.
-pub struct Vk(Arc<Inner>, Buf, Buf, Mutex<(Buf, Option<[u64; 4]>)>, Mutex<(Buf, Option<[u64; 4]>)>, Mutex<Option<Buf>>, crate::backend::AdapterSteps);
+pub struct Vk(Arc<Inner>, Buf, Buf, Mutex<(Buf, Option<[u64; 4]>)>, Mutex<(Buf, Option<[u64; 4]>)>, Mutex<Option<Buf>>,
+    crate::backend::AdapterSteps, std::sync::atomic::AtomicBool);
 
 /// Split-K scratch of a batched GEMM: ks * nd * rows floats, ks chosen so ks * workgroups <= SPLIT_WG (so it fits:
 /// rows <= 64 g0 and nd <= 64 g1). 224, 448 and 896 measured alike at 16 rows; 448 was best at 64.
@@ -1018,7 +1019,7 @@ impl Vk {
         let amd_plain = !amd_coherent && unsafe { instance.get_physical_device_properties(pd) }.vendor_id == 0x1002;
         let discrete = dev_props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
         let explicit_handoff = !amd_coherent && (igpu || (discrete && tune_flag("STRATA_VK_EXPLICIT_HANDOFF", false)));
-        let host_mailbox = explicit_handoff && tune_flag("STRATA_VK_HOST_MAILBOX", false);
+        let host_mailbox = tune_flag("STRATA_VK_HOST_MAILBOX", false);
         if amd_plain && !explicit_handoff { crate::say!("warning: this AMD GPU has no VK_AMD_device_coherent_memory; experts on the CPU will make decode slow (the GPU \
             does not see the CPU worker's answers in time)"); }
         let mut fcr = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
@@ -1176,6 +1177,7 @@ impl Vk {
             Buf::new(0, 0, ()),
             Mutex::new((Buf::new(0, 0, ()), None)),
             Mutex::new((Buf::new(0, 0, ()), None)),
+            Default::default(),
             Default::default(),
             Default::default(),
         );
@@ -2333,6 +2335,7 @@ impl Backend for Vk {
             Mutex::new((Buf::new(0, 0, ()), None)),
             Default::default(),
             Default::default(),
+            Default::default(),
         );
         v.4.lock().unwrap().0 = v.alloc(1 << 20)?;
         Ok(Box::new(v))
@@ -2842,10 +2845,23 @@ impl Backend for Vk {
     }
 
     fn moe_mailbox_optional(&self) -> bool { true }
-    fn moe_explicit_handoff(&self) -> bool { self.0.explicit_handoff }
-    fn moe_stream_sync_handoff_supported(&self) -> bool {
-        self.0.intel && self.0.igpu && self.0.explicit_handoff
-            && tune_flag("STRATA_VK_MOE_PARTIAL_STREAM", false)
+    fn moe_explicit_handoff(&self) -> bool {
+        self.0.explicit_handoff || self.7.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn moe_stream_sync_handoff_supported(&self, experts: usize, top_k: usize) -> Result<(), &'static str> {
+        if !tune_flag("STRATA_VK_MOE_PARTIAL_STREAM", false) {
+            return Err("set STRATA_VK_MOE_PARTIAL_STREAM=1 to opt into Vulkan explicit handoff");
+        }
+        if !valid_moe_topk(experts, top_k) {
+            return Err("Vulkan explicit routing needs 1–512 experts and at most 32 routed experts per token");
+        }
+        if !supports_mailbox_memory(&self.0.mem, self.mailbox_flags(true), self.0.igpu) {
+            return Err("Vulkan explicit handoff needs a host-visible, host-coherent mailbox memory type");
+        }
+        Ok(())
+    }
+    fn enable_moe_stream_sync_handoff(&self) {
+        self.7.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn verify_rows(&self) -> usize { crate::cpu_worker::TMAX }
@@ -2853,8 +2869,7 @@ impl Backend for Vk {
     /// Explicit handoff waits for route completion before the CPU reads the mailbox.
     /// Prefer cached host memory on request to avoid CPU readback across the BAR.
     fn host_mailbox(&self, words: usize) -> anyhow::Result<(Buf, *mut u32)> {
-        let flags = if self.0.amd_coherent { BAR_AMD } else if self.0.host_mailbox { HOST } else { BAR };
-        let (b, p) = self.buf(4 * words.max(1), flags)?;
+        let (b, p) = self.buf(4 * words.max(1), self.mailbox_flags(self.moe_explicit_handoff()))?;
         Ok((b, p.cast()))
     }
     fn preflight(&self, types: &[GgmlType], verbose: bool) -> anyhow::Result<()> { Vk::preflight(self, types, verbose) }
@@ -4268,6 +4283,47 @@ impl Vk {
         self.run("moe_gemv_q", &spec, [rows.div_ceil(8 * rpw), k, z], &[&w, &ids, &xq, &y, &(stride as u64), &(w2 as u64), &(y2 as u64),
             &(rows as u32), &nc, &(xg as u32), &(ntok as u32), &(rpw as u32)])
     }
+}
+
+impl Vk {
+    fn mailbox_flags(&self, explicit: bool) -> &'static [vk::MemoryPropertyFlags] {
+        if self.0.amd_coherent { BAR_AMD } else if explicit && self.0.host_mailbox { HOST } else { BAR }
+    }
+}
+
+fn valid_moe_topk(experts: usize, top_k: usize) -> bool {
+    (1..=512).contains(&experts) && (1..=experts.min(32)).contains(&top_k)
+}
+
+fn supports_mailbox_memory(mem: &vk::PhysicalDeviceMemoryProperties, wants: &[vk::MemoryPropertyFlags], uma: bool) -> bool {
+    mem.memory_types[..mem.memory_type_count as usize].iter()
+        .any(|ty| wants.iter().any(|&want| mem_type_ok(ty.property_flags, want, uma)))
+}
+
+#[test]
+fn streamed_handoff_mailbox_memory_capabilities() {
+    let memory = |flags| {
+        let mut mem = vk::PhysicalDeviceMemoryProperties { memory_type_count: 1, ..Default::default() };
+        mem.memory_types[0].property_flags = vk::MemoryPropertyFlags::from_raw(flags);
+        mem
+    };
+    for (flags, wants, uma) in [
+        (7, BAR, true),    // UMA BAR
+        (7, BAR, false),   // discrete host-coherent BAR
+        (6, BAR, false),   // coherent system heap on a discrete GPU
+        (0xc7, BAR_AMD, false), // device-coherent AMD extension heap
+        (0xe, HOST, false), // cached coherent host heap
+    ] {
+        assert!(supports_mailbox_memory(&memory(flags), wants, uma));
+    }
+    for flags in [1, 2, 3] {
+        assert!(!supports_mailbox_memory(&memory(flags), BAR, false));
+    }
+    assert!(!supports_mailbox_memory(&memory(0xc7), BAR, false));
+    assert!(!valid_moe_topk(513, 8));
+    assert!(!valid_moe_topk(32, 33));
+    assert!(!valid_moe_topk(4, 5));
+    assert!(valid_moe_topk(512, 32));
 }
 
 /// Does memory type `f` serve an allocation wanted for `want`? Memory the GPU does not cache (AMD flags 0xc0) only

@@ -5,7 +5,7 @@ use crate::config::{LayerKind, ModelConfig};
 use crate::model::{LayerState, Model, State};
 use std::borrow::Cow;
 
-fn make_mellum_tiny(path: &Path) {
+pub(crate) fn make_mellum_tiny(path: &Path) {
     let (mut kv, mut count) = (vec![], 0);
     let mut put = |key: &str, ty, bytes: &[u8]| push_gguf_kv(&mut kv, &mut count, key, ty, bytes);
     for (key, value) in [("general.architecture", "mellum"), ("mellum.rope.scaling.type", "yarn")] {

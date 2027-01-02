@@ -286,9 +286,11 @@ impl GpuModel<'_> {
             if cache.can_resize_pools() && worker_available
                 && (!cache.indirect() || gpu.moe_indirect_supported())
             {
-                return dense_stream::partial_stream_handoff(m, gpu, config).map_err(|reason| {
+                dense_stream::partial_stream_handoff(m, gpu, config).map_err(|reason| {
                     anyhow::anyhow!("MoE layer streaming on {} currently requires every expert to be resident: {reason}", gpu.name())
-                });
+                })?;
+                ensure!(gpu.moe_explicit_handoff(), "MoE layer streaming on {} currently requires every expert to be resident: explicit handoff is inactive", gpu.name());
+                return Ok(());
             }
         }
         bail!("MoE layer streaming on {} requires an unmapped full expert cache or owned expert pools with a CPU worker and supported addressing", gpu.name())

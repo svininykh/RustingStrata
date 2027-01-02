@@ -914,14 +914,19 @@ pub(super) fn partial_stream_handoff(
     if config != WeightStreamConfig::sync() {
         return Err("partial expert residency requires --weight-stream sync with one staging buffer and no lookahead");
     }
-    if !gpu.moe_stream_sync_handoff_supported() || !gpu.moe_explicit_handoff() {
-        return Err("partial expert residency needs supported Vulkan explicit handoff (STRATA_VK_MOE_PARTIAL_STREAM=1 on Intel integrated graphics)");
+    let c = &m.cfg;
+    gpu.moe_stream_sync_handoff_supported(c.n_expert, c.n_expert_used)?;
+    if !(0..c.n_layer).any(|il| c.is_moe_layer(il)) {
+        return Err("partial expert streaming needs routed layers in the shared GPU runtime");
     }
-    if !matches!(m.cfg.arch.as_str(), "qwen3moe" | "qwen35moe")
-        || !(0..m.cfg.n_layer).any(|il| m.cfg.is_moe_layer(il))
-        || m.cfg.hadamard.is_some()
-    {
-        return Err("partial expert streaming supports Qwen3 MoE and Qwen3.5 MoE without Hadamard rotation");
+    if let Some(rotation) = &c.hadamard {
+        if rotation.dense {
+            return Err("partial expert streaming supports expert-only Hadamard rotation; dense MoE rotation has no router and shared-expert contract");
+        }
+        let moe = &m.w.g.moe;
+        if moe.prefill_cpu && moe.cpu_frac != Some(0.0) {
+            return Err("expert-only Hadamard streaming uses GPU-staged prefill; omit --prefill-cpu or set --cpu-frac 0");
+        }
     }
     if crate::expert_cache::map_wanted(m) || super::HostShare::will_build(m, gpu) {
         return Err("partial expert streaming needs owned expert pools and CPU miss recovery");
@@ -971,11 +976,13 @@ pub(super) fn prepare_load(
     (free0, total0): (usize, usize),
 ) -> anyhow::Result<(DenseStreamBudget, DenseStreamLayout)> {
     let layout = plan_dense_stream_for_placement(m, plan, gpu.name())?;
-    if layout.has_streamed_layers() && m.cfg.is_moe() && gpu.moe_stream_sync_handoff_supported()
+    if layout.has_streamed_layers() && m.cfg.is_moe() && gpu.name() == "vulkan"
         && let Some(bytes) = super::expert_cache_override_bytes()?
         && bytes < crate::expert_cache::full_cache_bytes(m)?
     {
-        partial_stream_handoff(m, gpu, cfg).map_err(anyhow::Error::msg)?;
+        partial_stream_handoff(m, gpu, cfg).map_err(|reason| {
+            anyhow::anyhow!("MoE layer streaming on {} requires every expert to be resident: {reason}", gpu.name())
+        })?;
     }
     let res = layout.resident_layers;
     let b = compute_budget_for_layout(m, gpu, ctx, chunk, vram_margin, cfg, &layout)?;
@@ -2108,9 +2115,9 @@ pub(super) fn compute_budget_for_layout(
         .into_iter()
         .map(|(_, width)| (size_of::<f32>() * width * TMAX).max(1))
         .sum::<usize>();
-    if c.hadamard.is_some() {
-        let w = super::dense_hadamard_extra_width(c)?;
-        decode_bytes += (size_of::<f32>() * TMAX * w.max(c.n_embd)).max(1);
+    if let Some(rotation) = &c.hadamard {
+        let w = if rotation.dense { super::dense_hadamard_extra_width(c)?.max(c.n_embd) } else { c.n_embd };
+        decode_bytes += (size_of::<f32>() * TMAX * w).max(1);
     }
     let sign_bytes = if let Some(r) = c.hadamard.as_ref() {
         if r.dense {
@@ -2328,6 +2335,7 @@ pub(super) mod tests {
         pub(in crate::gpu_model) extra_stream_tensor: Option<String>,
         pub(in crate::gpu_model) loop_second_layer: bool,
         pub(in crate::gpu_model) moe: bool,
+        pub(in crate::gpu_model) rotate_experts: bool,
     }
 
     impl Default for Qwen35Opts {
@@ -2351,6 +2359,7 @@ pub(super) mod tests {
                 extra_stream_tensor: None,
                 loop_second_layer: false,
                 moe: false,
+                rotate_experts: false,
             }
         }
     }
@@ -2515,10 +2524,10 @@ pub(super) mod tests {
                 push_t(format!("blk.{il}.ffn_gate_inp.weight"), &[e, 2], GgmlType::F32, false, false);
                 push_t(format!("blk.{il}.ffn_gate_inp_shexp.weight"), &[e, 1], GgmlType::F32, false, false);
                 for name in ["gate", "up"] {
-                    push_t(format!("blk.{il}.ffn_{name}_exps.weight"), &[e, f, 2], w_ty, false, false);
+                    push_t(format!("blk.{il}.ffn_{name}_exps.weight"), &[e, f, 2], w_ty, false, opts.rotate_experts);
                     push_t(format!("blk.{il}.ffn_{name}_shexp.weight"), &[e, f], w_ty, false, false);
                 }
-                push_t(format!("blk.{il}.ffn_down_exps.weight"), &[f, e, 2], w_ty, false, false);
+                push_t(format!("blk.{il}.ffn_down_exps.weight"), &[f, e, 2], w_ty, false, opts.rotate_experts);
                 push_t(format!("blk.{il}.ffn_down_shexp.weight"), &[f, e], w_ty, false, false);
             } else {
                 push_t(format!("blk.{il}.ffn_gate.weight"), &[e, f], w_ty, false, true);
@@ -2609,17 +2618,19 @@ pub(super) mod tests {
             mkv!("sensenova_loop.loop.start", kv_u32, 0);
             mkv!("sensenova_loop.loop.end", kv_u32, 1);
             mkv!("sensenova_loop.loop.count", kv_u32, opts.layers as u32);
-        } else if !opts.moe {
-            mkv!("prism.hadamard.version", kv_u32, if opts.separate_head { 1 } else { 2 });
-            mkv!("prism.hadamard.tied_output", kv_bool, !opts.separate_head);
+        } else if !opts.moe || opts.rotate_experts {
+            mkv!("prism.hadamard.version", kv_u32, if opts.moe || opts.separate_head { 1 } else { 2 });
+            mkv!("prism.hadamard.tied_output", kv_bool, !opts.moe && !opts.separate_head);
             mkv!("prism.hadamard.transform", kv_str, "normalized-sylvester-walsh-hadamard");
             mkv!("prism.hadamard.axis", kv_str, "input-last-dimension");
             mkv!("prism.hadamard.block_size", kv_u32, opts.hadamard_block as u32);
             mkv!("prism.hadamard.sign_mode", kv_str, "explicit");
             mkv!("prism.hadamard.gdn_v_grouped", kv_bool, true);
-            let rot_refs: Vec<&str> = rotated.iter().map(String::as_str).collect();
+            let rot_refs: Vec<&str> = rotated.iter().filter(|name| !opts.moe || name.contains("_exps.")).map(String::as_str).collect();
             mkv!("prism.hadamard.weight_names", kv_arr_str, &rot_refs);
-            mkv!("prism.hadamard.inverse_weight_names", kv_arr_str, &["token_embd.weight"]);
+            if !opts.moe {
+                mkv!("prism.hadamard.inverse_weight_names", kv_arr_str, &["token_embd.weight"]);
+            }
             let sw_u32: Vec<u32> = sw.iter().map(|&n| n as u32).collect();
             mkv!("prism.hadamard.sign_widths", kv_arr_u32, &sw_u32);
             mkv!("prism.hadamard.sign_values", kv_arr_i32, &sv);
@@ -2979,7 +2990,9 @@ pub(super) mod tests {
         fn moe_stream_partial_cache_supported(&self) -> bool {
             matches!(self.0.name, "cuda" | "hip")
         }
-        fn moe_stream_sync_handoff_supported(&self) -> bool { self.0.name == "vulkan" }
+        fn moe_stream_sync_handoff_supported(&self, _: usize, _: usize) -> Result<(), &'static str> {
+            if self.0.name == "vulkan" { Ok(()) } else { Err("no synchronous explicit handoff") }
+        }
         fn moe_explicit_handoff(&self) -> bool { self.0.explicit_handoff.load(Ordering::Relaxed) }
         fn moe_indirect_supported(&self) -> bool { self.moe_explicit_handoff() }
         fn main_mark(&self) -> anyhow::Result<usize> {
@@ -3299,6 +3312,7 @@ pub(super) mod tests {
                 extra_stream_tensor: None,
                 loop_second_layer: false,
                 moe: false,
+                rotate_experts: false,
             },
         );
         let g2 = Gguf::open_with_moe_options(&p2, MoeOptions { defer_preload: true, ..Default::default() }).unwrap();
@@ -3373,6 +3387,7 @@ pub(super) mod tests {
                 extra_stream_tensor: None,
                 loop_second_layer: false,
                 moe: false,
+                rotate_experts: false,
             },
         );
         let g9 = Gguf::open_with_moe_options(&p9, MoeOptions { defer_preload: true, ..Default::default() }).unwrap();
@@ -3756,6 +3771,65 @@ pub(super) mod tests {
             assert!(!partial.mapped(), "{backend}: expected non-mapped expert cache");
             GpuModel::check_moe_stream_cache(&m, &handle, WeightStreamConfig::async_double(), Some(&partial), true).unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan hardware and an isolated process with STRATA_VK_MOE_PARTIAL_STREAM=1 and STRATA_EXPERT_MB=1"]
+    fn vulkan_partial_stream_shared_models() {
+        assert_eq!(std::env::var("STRATA_VK_MOE_PARTIAL_STREAM").as_deref(), Ok("1"));
+        assert_eq!(std::env::var("STRATA_EXPERT_MB").as_deref(), Ok("1"));
+        let dir = TempDir::new("partial_stream_models");
+        let qwen3 = dir.path().join("qwen3.gguf");
+        let mellum = dir.path().join("mellum.gguf");
+        let qwen35 = dir.path().join("qwen35.gguf");
+        let rotated = dir.path().join("rotated.gguf");
+        crate::testutil::make_qwen3moe_streaming(&qwen3, 4, 8);
+        crate::mellum::gguf::make_mellum_tiny(&mellum);
+        for (path, rotate_experts) in [(&qwen35, false), (&rotated, true)] {
+            write_qwen35_gguf(path, &Qwen35Opts {
+                embed: 128, ff: 256, q2_weights: false, moe: true, rotate_experts, ..Default::default()
+            });
+        }
+
+        for path in [&qwen3, &qwen35, &rotated, &mellum] {
+            let g = Gguf::open(path).unwrap();
+            let m = Model::load(&g).unwrap();
+            let device = || crate::backend::open(Some("vulkan"), 0).unwrap();
+            let mut resident = GpuModel::load(&m, device(), 64, 8, 0, 0).unwrap();
+            let mut streamed = GpuModel::load_with_stream_config(
+                &m, device(), 64, 8, 0, 0, 2, WeightStreamConfig::sync(), None,
+            ).unwrap();
+            for gm in [&mut resident, &mut streamed] {
+                gm.short = 0;
+                gm.adapt_every = 0;
+                let cache = gm.cache.as_ref().unwrap();
+                assert!(cache.resident_count() > 0 && !cache.fully_resident(), "{path:?}");
+            }
+            let prompt = [1, 2, 3, 4, 5, 6];
+            let a = resident.prefill(&prompt).unwrap();
+            let b = streamed.prefill(&prompt).unwrap();
+            compare_logits("batched prefill", &a, &b, 1e-5, 1e-4);
+            let mut max_abs = 0.0f64;
+            for token in [7, 3, 6, 2] {
+                let a = resident.step(token).unwrap();
+                let b = streamed.step(token).unwrap();
+                max_abs = max_abs.max(compare_logits("decode", &a, &b, 1e-5, 1e-4).1);
+            }
+            assert!(streamed.hits > 0 && streamed.misses > 0, "{path:?}");
+            assert_eq!(streamed.hits, resident.hits, "{path:?}");
+            assert_eq!(streamed.misses, resident.misses, "{path:?}");
+            let stats = streamed.stream_stats().unwrap();
+            assert_eq!(stats.htod_transfers, 10);
+            eprintln!("{} expert rotation={} on {}: {} hits, {} misses, {} uploads ({} bytes), decode max abs {max_abs:e}",
+                m.cfg.arch, m.cfg.hadamard.is_some(), streamed.gpu.device(), streamed.hits, streamed.misses,
+                stats.htod_transfers, stats.htod_bytes);
+        }
+
+        let gguf = Gguf::open_with_moe_options(&rotated, MoeOptions { prefill_cpu: true, ..Default::default() }).unwrap();
+        let model = Model::load(&gguf).unwrap();
+        let gpu = crate::backend::open(Some("vulkan"), 0).unwrap();
+        let err = partial_stream_handoff(&model, &*gpu, WeightStreamConfig::sync()).unwrap_err();
+        assert!(err.contains("GPU-staged prefill"));
     }
 
     #[test]

@@ -544,7 +544,11 @@ pub trait Backend: Send {
     fn moe_stream_partial_cache_supported(&self) -> bool { false }
     /// Whether synchronous MoE streaming may use the explicit CPU expert handoff.
     /// Requires a host-visible route completion signal and an unconditional GPU combine.
-    fn moe_stream_sync_handoff_supported(&self) -> bool { false }
+    fn moe_stream_sync_handoff_supported(&self, _experts: usize, _top_k: usize) -> Result<(), &'static str> {
+        Err("backend does not support synchronous explicit expert handoff")
+    }
+    /// Select explicit handoff on this model's handle before creating its CPU worker.
+    fn enable_moe_stream_sync_handoff(&self) {}
     fn side_mark(&self) -> anyhow::Result<usize> { Ok(0) }
     fn main_waits(&self, _side_mark: usize) -> anyhow::Result<()> { Ok(()) }
     fn main_mark(&self) -> anyhow::Result<usize> { Ok(0) }
