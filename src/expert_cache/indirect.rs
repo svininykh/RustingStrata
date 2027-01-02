@@ -1585,7 +1585,9 @@ mod tests {
         assert_eq!(ledger.budget.expert_metadata_bytes, metadata);
 
         let stage_bytes = 5 * stride;
-        ledger.reconcile(gpu.mem_info().unwrap().0);
+        // UMA reconciles against live free space, so the simulated opening limit
+        // also needs a simulated free-memory sample.
+        ledger.reconcile(reserve + stride);
         let shortfall = ledger.check_replacement_peak(stage_bytes, false).unwrap_err();
         assert_eq!(shortfall, stage_bytes - stride);
         assert_eq!(ledger.budget.staging_bytes, 0);
@@ -1612,7 +1614,7 @@ mod tests {
         assert_eq!(ledger.budget.expert_metadata_bytes, metadata);
         assert_eq!(ledger.allocated_bytes(), original_allocated - (full_bytes - remaining as usize));
 
-        ledger.reconcile(gpu.mem_info().unwrap().0);
+        ledger.reconcile(reserve + stride + full_bytes - remaining as usize);
         ledger.check_replacement_peak(stage_bytes, false).unwrap();
         assert_eq!(ledger.pending_peak_bytes, stage_bytes);
         let stage = gpu.alloc(stage_bytes);
