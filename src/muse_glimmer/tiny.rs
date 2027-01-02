@@ -880,3 +880,231 @@ fn gpu_forward_parity_when_supported() {
         "muse-tiny GPU summary: executed={executed:?}, skipped={skipped:?}"
     );
 }
+
+fn physical_muse_backends(head_dim: usize) -> Vec<(&'static str, String)> {
+    let sel = selected_backends();
+    let wanted = |name: &str| sel.as_ref().is_none_or(|s| s.iter().any(|n| n == name));
+    let mut out = Vec::new();
+    for backend in ["vulkan", "hip", "cuda"] {
+        if !wanted(backend) {
+            eprintln!("SKIP: {backend} (filtered by STRATA_TEST_BACKENDS)");
+            continue;
+        }
+        let _lock = env_lock();
+        match crate::backend::open(Some(backend), 0) {
+            Ok(be) if be.has_rope_pairs() && head_dim == 128 => {
+                let name = be.device();
+                if crate::gpu_arena::is_software_device_name(&name) {
+                    eprintln!("SKIP: {backend} software adapter '{name}'");
+                    continue;
+                }
+                out.push((backend, name));
+            }
+            Ok(be) => {
+                eprintln!(
+                    "SKIP: {backend} unsupported (has_rope_pairs={}, head_dim={head_dim})",
+                    be.has_rope_pairs()
+                );
+            }
+            Err(e) => {
+                eprintln!("SKIP: {backend} unavailable ({e:#})");
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn muse_tiny_fixed_mixed_boundaries_rewind_swa_and_q8_kv() {
+    let g = open_tiny_gguf("mixed");
+    let cfg = MuseConfig::from_gguf(&g).unwrap();
+    let backends = physical_muse_backends(cfg.head_dim);
+    if backends.is_empty() {
+        return;
+    }
+
+    // CPU reference sequences (short + SWA shift).
+    let ids_short = token_seq(24, 7);
+    const GPU_CHUNK: usize = 16;
+    const SHIFT_TOKS: usize = 96;
+    let ids_shift = token_seq(SHIFT_TOKS, 23);
+
+    let mut cpu_ref = load_cpu_model(&g);
+    let mut cpu_short = Vec::with_capacity(ids_short.len());
+    for &id in &ids_short {
+        cpu_short.push(cpu_ref.step(id));
+    }
+    let mut cpu_shift_m = load_cpu_model(&g);
+    let cpu_shift_last = cpu_shift_m.prefill(&ids_shift);
+
+    for (backend, dev_name) in backends {
+        eprintln!("EXECUTING muse_tiny_fixed_mixed_boundaries_rewind_swa_and_q8_kv on {backend}: {dev_name}");
+        let _lock = env_lock();
+        let chunk_str = GPU_CHUNK.to_string();
+        let _env = EnvGuard::new(&[
+            ("STRATA_DS_GPU", Some("1")),
+            ("STRATA_DS_BACKEND", Some(backend)),
+            ("STRATA_MUSE_DEV", Some("1")),
+            ("STRATA_MUSE_CHUNK", Some(&chunk_str)),
+        ]);
+
+        // 1. Validate all 5 complete-layer boundaries: (0,4), (1,3), (2,2), (3,1), (4,0).
+        for k in 0..=cfg.n_layer {
+            crate::deepseek::mat::dev::free();
+            let controls = crate::gpu_arena::PlacementControls {
+                strategy: Some(if k == 0 {
+                    crate::gpu_arena::PlacementStrategy::Cpu
+                } else if k == cfg.n_layer {
+                    crate::gpu_arena::PlacementStrategy::Gpu
+                } else {
+                    crate::gpu_arena::PlacementStrategy::Mixed
+                }),
+                gpu_layers: Some(k),
+                gpu_budget_bytes: None,
+                output_head: None,
+                diagnostics: true,
+            };
+            let mut m = MuseModel::new_with_controls(&g, &controls)
+                .unwrap_or_else(|e| panic!("load MuseModel boundary {backend} gpu={k}: {e:#}"));
+            assert_eq!(m.gpu_layers(), k);
+            assert_eq!(m.cpu_layers(), cfg.n_layer - k);
+            let (layer_gpu, head_gpu) = m.debug_layer_residency();
+            assert_eq!(layer_gpu.iter().filter(|&&g| g).count(), k);
+            assert_eq!(head_gpu, k == cfg.n_layer);
+
+            // Prefill + decode + activation handoff parity.
+            let pre = m.prefill(&ids_short[..12]);
+            assert_logits_close(&format!("{backend}-boundary-k{k}-prefill"), &cpu_short[11], &pre, GPU_LOGIT_TOL, true);
+            for (idx, &tok) in ids_short[12..].iter().enumerate() {
+                let l = m.step(tok);
+                if idx == ids_short[12..].len() - 1 {
+                    assert_logits_close(&format!("{backend}-boundary-k{k}-decode"), cpu_short.last().unwrap(), &l, GPU_LOGIT_TOL, true);
+                }
+            }
+            if k > 0 && k < cfg.n_layer {
+                let diag = m.placement_diagnostics().unwrap();
+                assert!(diag.activation_transfers > 0 && diag.activation_transfer_bytes > 0);
+            }
+
+            // Rewind & reset consistency across GPU prefix + CPU tail.
+            assert!(m.can_rewind(12));
+            assert!(m.rewind(12));
+            let l12 = m.step(ids_short[12]);
+            assert_logits_close(&format!("{backend}-boundary-k{k}-rewind"), &cpu_short[12], &l12, GPU_LOGIT_TOL, true);
+
+            // SWA window-shift boundary parity.
+            m.reset();
+            let shift_out = m.prefill(&ids_shift);
+            assert_logits_close(&format!("{backend}-boundary-k{k}-swa-shift"), &cpu_shift_last, &shift_out, GPU_LOGIT_TOL, true);
+        }
+
+        // 2. Fixed mixed placement under symmetric q8 KV cache (k = 2).
+        {
+            let _kv_env = EnvGuard::new(&[
+                ("STRATA_KV_K", Some("q8")),
+                ("STRATA_KV_V", Some("q8")),
+            ]);
+            crate::deepseek::mat::dev::free();
+            let mut m = MuseModel::new_with_controls(
+                &g,
+                &crate::gpu_arena::PlacementControls {
+                    strategy: Some(crate::gpu_arena::PlacementStrategy::Mixed),
+                    gpu_layers: Some(2),
+                    gpu_budget_bytes: None,
+                    output_head: Some(crate::gpu_arena::OutputHeadPolicy::Cpu),
+                    diagnostics: true,
+                },
+            )
+            .unwrap_or_else(|e| panic!("load MuseModel q8 KV mixed on {backend}: {e:#}"));
+            assert_eq!(m.gpu_layers(), 2);
+            // Q8 KV introduces ~0.03-0.06 max abs logit error vs F32 CPU reference (vs 2-6 when
+            // misinterpreted as F16); assert tight Q8 bound and exact top-1 agreement.
+            const Q8_KV_LOGIT_TOL: f32 = 0.08;
+            let pre = m.prefill(&ids_short[..12]);
+            assert_logits_close(&format!("{backend}-q8-k2-prefill"), &cpu_short[11], &pre, Q8_KV_LOGIT_TOL, true);
+            let s12 = m.try_step(ids_short[12]).unwrap();
+            assert_logits_close(&format!("{backend}-q8-k2-decode"), &cpu_short[12], &s12, Q8_KV_LOGIT_TOL, true);
+            let _ = m.reset();
+        }
+    }
+}
+
+#[test]
+fn muse_tiny_independent_gpu_head_matrix_and_argmax() {
+    let g = open_tiny_gguf("indep-head");
+    let cfg = MuseConfig::from_gguf(&g).unwrap();
+    let backends = physical_muse_backends(cfg.head_dim);
+    if backends.is_empty() {
+        return;
+    }
+
+    let ids = token_seq(12, 13);
+    let mut cpu_ref = load_cpu_model(&g);
+    let mut cpu_logits = Vec::with_capacity(ids.len());
+    for &id in &ids {
+        cpu_logits.push(cpu_ref.step(id));
+    }
+
+    for (backend, dev_name) in backends {
+        eprintln!("EXECUTING muse_tiny_independent_gpu_head_matrix_and_argmax on {backend}: {dev_name}");
+        let _lock = env_lock();
+        let _env = EnvGuard::new(&[
+            ("STRATA_DS_GPU", Some("1")),
+            ("STRATA_DS_BACKEND", Some(backend)),
+            ("STRATA_MUSE_DEV", Some("1")),
+            ("STRATA_MUSE_CHUNK", Some("16")),
+        ]);
+
+        // 1. Validate all 10 (gpu_layers in 0..=4) x (CPU head, GPU head) combinations.
+        for k in 0..=cfg.n_layer {
+            for head_policy in [
+                crate::gpu_arena::OutputHeadPolicy::Cpu,
+                crate::gpu_arena::OutputHeadPolicy::Gpu,
+            ] {
+                crate::deepseek::mat::dev::free();
+                let controls = crate::gpu_arena::PlacementControls {
+                    strategy: Some(if k == 0 && head_policy == crate::gpu_arena::OutputHeadPolicy::Cpu {
+                        crate::gpu_arena::PlacementStrategy::Cpu
+                    } else {
+                        crate::gpu_arena::PlacementStrategy::Mixed
+                    }),
+                    gpu_layers: Some(k),
+                    gpu_budget_bytes: None,
+                    output_head: Some(head_policy),
+                    diagnostics: true,
+                };
+                let mut m = MuseModel::new_with_controls(&g, &controls)
+                    .unwrap_or_else(|e| panic!("MuseModel {backend} k={k} head={head_policy:?} failed: {e:#}"));
+                assert_eq!(m.gpu_layers(), k);
+                assert_eq!(m.head_on_gpu(), head_policy == crate::gpu_arena::OutputHeadPolicy::Gpu);
+                if k == 0 && head_policy == crate::gpu_arena::OutputHeadPolicy::Gpu {
+                    let diag = m.placement_diagnostics().unwrap();
+                    assert_eq!(diag.planned_kv_device_bytes, 0);
+                }
+                let pf = m.prefill(&ids[..6]);
+                assert_logits_close(&format!("{backend}-muse-k{k}-{head_policy:?}-pf"), &cpu_logits[5], &pf, GPU_LOGIT_TOL, true);
+                let s6 = m.try_step(ids[6]).unwrap();
+                assert_logits_close(&format!("{backend}-muse-k{k}-{head_policy:?}-step"), &cpu_logits[6], &s6, GPU_LOGIT_TOL, true);
+                let g7 = m.try_step_greedy(ids[7]).unwrap();
+                assert_eq!(g7 as usize, crate::ops::argmax(&cpu_logits[7]));
+                if head_policy == crate::gpu_arena::OutputHeadPolicy::Gpu {
+                    assert!(m.placement_diagnostics().unwrap().argmax_readback_bytes >= 4);
+                }
+            }
+        }
+
+        // 2. Insufficient budget rejection for mandatory GPU head (no silent CPU fallback).
+        crate::deepseek::mat::dev::free();
+        let bad = MuseModel::new_with_controls(
+            &g,
+            &crate::gpu_arena::PlacementControls {
+                strategy: Some(crate::gpu_arena::PlacementStrategy::Mixed),
+                gpu_layers: Some(0),
+                gpu_budget_bytes: Some(1024), // too small for output.weight
+                output_head: Some(crate::gpu_arena::OutputHeadPolicy::Gpu),
+                diagnostics: false,
+            },
+        );
+        assert!(bad.is_err(), "mandatory GPU head must fail closed under insufficient budget on {backend}");
+    }
+}
