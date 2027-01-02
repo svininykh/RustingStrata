@@ -1027,6 +1027,25 @@ pub(crate) mod dev {
         }
         /// Number of GPU parts available in this `Dev`.
         pub fn part_count(&self) -> usize { self.parts.len() }
+        /// Snapshot capability and memory envelope of GPU part `d` for shared layer-placement planning.
+        pub fn part_capability(&self, d: usize, supports_layer_kernels: bool) -> Option<crate::gpu_arena::DeviceCapabilityDesc> {
+            let p = self.parts.get(d)?;
+            let (free_bytes, total_bytes) = p.be.mem_info().unwrap_or((p.budget.saturating_sub(p.bytes), p.budget));
+            Some(crate::gpu_arena::DeviceCapabilityDesc {
+                device_index: d,
+                backend_name: p.be.name().to_string(),
+                device_name: p.be.device(),
+                total_bytes,
+                free_bytes,
+                existing_reserved_bytes: 0,
+                vram_margin_bytes: margin_of(d),
+                uma: p.be.is_uma(),
+                arena_packing: self.arena_on_part(d),
+                supports_layer_kernels,
+                supports_head_kernels: true,
+                supports_gpu_argmax: true,
+            })
+        }
         /// Uploads mapped file bytes to GPU `d`, then drops their host pages (`weights::cold`): a later read faults
         /// them back in from the file.
         pub fn upload_on(&mut self, d: usize, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32) -> Option<u32> {
