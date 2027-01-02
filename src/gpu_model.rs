@@ -1277,8 +1277,12 @@ enum KvResizeFault {
 
 impl Drop for GpuModel<'_> {
     fn drop(&mut self) {
-        // Stop and join all CPU expert workers before backend/buffer teardown and before `self.m` ends.
-        self.worker.take();
+        // Keep a streamed explicit handoff's mailbox alive until the final queue drain.
+        // The route submission may still write it even after the worker has stopped.
+        let has_stream = self.stream.is_some();
+        if !has_stream || !self.gpu.moe_explicit_handoff() {
+            self.worker.take();
+        }
         if let Some(h) = self.mtp.as_mut() {
             h.worker.take();
         }
@@ -1289,7 +1293,6 @@ impl Drop for GpuModel<'_> {
             crate::say!("gpu model drop: could not drain pending KV copies");
             std::process::abort();
         }
-        let has_stream = self.stream.is_some();
         let has_pinned_evicted = self.cache.as_ref().is_some_and(|c| c.has_pinned_evicted());
         if has_stream || has_pinned_evicted || self.kvrt.as_ref().is_some_and(|rt| rt.pool.is_pinned()) {
             // Drain all outstanding async copy and compute queues before unpinning or dropping
@@ -1305,6 +1308,7 @@ impl Drop for GpuModel<'_> {
             if let Some(e) = join_err {
                 eprintln!("dense streaming: copy_join failed ({e:#}); all GPU queues were drained by sync_freed");
             }
+            self.worker.take();
             if let Some(stream) = self.stream.as_mut() && stream.host_pinned {
                 self.gpu.unpin_host(&stream.host_slab);
                 stream.host_pinned = false;
