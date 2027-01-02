@@ -2843,6 +2843,11 @@ impl Backend for Vk {
 
     fn moe_mailbox_optional(&self) -> bool { true }
     fn moe_explicit_handoff(&self) -> bool { self.0.explicit_handoff }
+    fn moe_stream_sync_handoff_supported(&self) -> bool {
+        self.0.intel && self.0.igpu && self.0.explicit_handoff
+            && tune_flag("STRATA_VK_MOE_PARTIAL_STREAM", false)
+    }
+
     fn verify_rows(&self) -> usize { crate::cpu_worker::TMAX }
 
     /// Explicit handoff waits for route completion before the CPU reads the mailbox.

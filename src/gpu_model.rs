@@ -156,6 +156,12 @@ use host_share::{HOST_BLOCKS, HostShare};
 /// A tensor `GpuModel::load_part` never uploads: the PLE table stays on the CPU.
 fn cpu_only(name: &str) -> bool { name == "per_layer_token_embd.weight" }
 
+fn expert_cache_override_bytes() -> anyhow::Result<Option<usize>> {
+    std::env::var("STRATA_EXPERT_MB").ok().and_then(|v| v.parse::<usize>().ok())
+        .map(|mb| mb.checked_mul(1 << 20).context("STRATA_EXPERT_MB byte size overflow"))
+        .transpose()
+}
+
 /// What is allocated in device memory after the expert slots and has no budget of its own: the prefetch's i32 per
 /// token per expert used, `HostShare`'s hidden buffer, and the hyper-connection counts. Each takes an allocation of its
 /// own, which HIP rounds to 2 MiB and Vulkan gives its own block, so the reserve adds a granule per buffer. The prefill
@@ -2667,7 +2673,13 @@ impl<'a> GpuModel<'a> {
             }
         }
         let staging_live_bytes = staging_tracker.bytes();
-        let after = after_pools(&*gpu, m, dense_stream.is_some());
+        let stream_handoff = dense_stream.as_ref()
+            .is_some_and(|ds| dense_stream::partial_stream_handoff(m, &*gpu, ds.config).is_ok());
+        let mut after = after_pools(&*gpu, m, dense_stream.is_some());
+        if stream_handoff {
+            after = after.checked_add(dense_stream::stream_handoff_mailbox_bytes(m)?)
+                .context("streaming runtime reserve overflow")?;
+        }
         let dense_live_bytes = arena.allocated_bytes();
         ledger.set_category(crate::gpu_arena::BudgetCategory::ResidentDense, dense_live_bytes);
         ledger.set_category(crate::gpu_arena::BudgetCategory::Staging, staging_live_bytes);
@@ -2688,10 +2700,7 @@ impl<'a> GpuModel<'a> {
             let free_now = free1.min(gpu.mem_info()?.0);
             let addressing = crate::expert_cache::ExpertAddressing::from_env();
             let expert_plan = Self::planned_expert_reservation(m, &*gpu, 0)?;
-            let override_bytes = std::env::var("STRATA_EXPERT_MB")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .map(|mb| mb << 20);
+            let override_bytes = expert_cache_override_bytes()?;
             let (budget, clamped) = ledger.plan_expert_budget(
                 free_now,
                 pending_saved.saturating_add(lazy).saturating_add(after),
@@ -2725,9 +2734,6 @@ impl<'a> GpuModel<'a> {
             ledger.commit_expert_cache(res.target_bytes, res.metadata_bytes, res.segment_slack_bytes, res.strategy);
         }
         crate::detail!("{}", ledger.detail_summary());
-        if dense_stream.is_some() && c.is_moe() {
-            Self::check_moe_stream_cache(&*gpu, pin_guard.cache.as_ref())?;
-        }
         // STRATA_MLOCK_EXPERTS has locked the experts' pages already; registering them with the device (`pin_host`)
         // lets a prompt's staging copies DMA from the mapped file instead of a host copy through the pinned ring, which
         // held the copies under the link's rate. Qwen3.8-Flash-Next UD-IQ4_XS: 57.6 GB in 7 s at load (HIP).
@@ -2789,6 +2795,12 @@ impl<'a> GpuModel<'a> {
         // while `GpuModel<'a>` lives; `GpuModel::drop` stops and joins `self.worker` before backend
         // teardown and before `'a` ends, and any early error in `load_part` drops `worker` before returning.
         let worker = if !moe_layers.is_empty() { Some(unsafe { CpuWorker::new(m, &*gpu, moe_layers)? }) } else { None };
+        if let Some(ds) = &dense_stream && c.is_moe() {
+            Self::check_moe_stream_cache(m, &*gpu, ds.config, pin_guard.cache.as_ref(), worker.is_some())?;
+            if stream_handoff && pin_guard.cache.as_ref().is_some_and(|cache| !cache.fully_resident()) {
+                crate::say!("dense streaming: synchronous Vulkan explicit handoff for partial expert residency");
+            }
+        }
         // R3a: prefetch the next layer's experts predicted by the previous token's routing there. Disabled on gfx11xx/iGPU
         // where the small L2 cache causes prefetching to evict active lines and hurt decode throughput.
         let want_prefetch = std::env::var("STRATA_MOE_PREFETCH").is_ok_and(|v| v != "0");
@@ -3865,7 +3877,10 @@ impl<'a> GpuModel<'a> {
                     );
                     let changed_res = if want < before {
                         if !can_reclaim {
-                            anyhow::bail!("cannot shrink expert cache while Vulkan MoE dense layer streaming requires full expert residency");
+                            if cache.fully_resident() {
+                                bail!("cannot shrink expert cache while Vulkan MoE dense layer streaming requires full expert residency");
+                            }
+                            bail!("cannot shrink an active Vulkan partial expert cache during dense streaming");
                         }
                         cache.reclaim(g.m, &*g.gpu, crate::gpu_arena::ReclamationTarget::Bytes(before - want), &mut g.ledger).map(|r| r.1)
                     } else {
@@ -5549,6 +5564,8 @@ impl<'a> GpuModel<'a> {
     /// Enqueue (or record into a graph) the forward of `nt` tokens; per-token values come from `step_buf`. `from`:
     /// resume at that layer's MoE combine (see `finish`).
     fn forward(&self, nt: usize, gq: i32, from: Option<usize>) -> anyhow::Result<()> {
+        ensure!(from.is_none() || self.stream.is_none(),
+            "cannot resume a stalled MoE combine while dense weights use reusable staging");
         self.ensure_expert_caches_available()?;
         // A resume keeps the marks of layers that already ran; a fresh forward starts clean.
         if from.is_none() { self.lora_applied.borrow_mut().clear(); }

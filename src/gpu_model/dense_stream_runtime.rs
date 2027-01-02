@@ -250,7 +250,10 @@ impl GpuModel<'_> {
         result.map_err(|error| {
             let (join_err, sync_err) = self.drain_stream_queues();
             let drain_err = join_err.or(sync_err);
-            if driver_context_lost(&error)
+            // A timed-out explicit handoff can still have a worker reading the mailbox.
+            // A device drain alone cannot make that mailbox safe for a new sequence.
+            if self.worker.as_ref().is_some_and(|worker| worker.check_route_idle().is_err())
+                || driver_context_lost(&error)
                 || drain_err.is_some()
                 || self.stream.as_ref().is_some_and(|s| s.health == StreamHealth::ReloadRequired)
             {
@@ -272,13 +275,23 @@ impl GpuModel<'_> {
         Ok(())
     }
 
-    pub(super) fn check_moe_stream_cache(gpu: &dyn Backend, cache: Option<&ExpertCache>) -> anyhow::Result<()> {
-        ensure!(
-            cache.is_some_and(|cache| !cache.mapped() && (cache.fully_resident() || gpu.moe_stream_partial_cache_supported())),
-            "MoE layer streaming on {} currently requires every expert to be resident in the GPU cache; CPU expert miss recovery is not supported",
-            gpu.name()
-        );
-        Ok(())
+    pub(super) fn check_moe_stream_cache(
+        m: &Model<'_>, gpu: &dyn Backend, config: WeightStreamConfig,
+        cache: Option<&ExpertCache>, worker_available: bool,
+    ) -> anyhow::Result<()> {
+        if let Some(cache) = cache.filter(|cache| !cache.mapped()) {
+            if cache.fully_resident() || gpu.moe_stream_partial_cache_supported() {
+                return Ok(());
+            }
+            if cache.can_resize_pools() && worker_available
+                && (!cache.indirect() || gpu.moe_indirect_supported())
+            {
+                return dense_stream::partial_stream_handoff(m, gpu, config).map_err(|reason| {
+                    anyhow::anyhow!("MoE layer streaming on {} currently requires every expert to be resident: {reason}", gpu.name())
+                });
+            }
+        }
+        bail!("MoE layer streaming on {} requires an unmapped full expert cache or owned expert pools with a CPU worker and supported addressing", gpu.name())
     }
 
     /// Submit the next streamed layer without joining the copy queue yet.
@@ -325,7 +338,7 @@ impl GpuModel<'_> {
         if lookahead && !ds.lookahead_enabled() { return Ok(()); }
         let idx = ds.stream_idx_for_layer(il);
         if self.m.cfg.is_moe() && (!lookahead || idx.is_some()) {
-            Self::check_moe_stream_cache(&*self.gpu, self.cache.as_ref())?;
+            Self::check_moe_stream_cache(self.m, &*self.gpu, ds.config, self.cache.as_ref(), self.worker.is_some())?;
         }
         let Some(idx) = idx else { return Ok(()); };
         ensure!(!self.gpu.capturing(), "dense layer streaming cannot run during GPU graph capture");

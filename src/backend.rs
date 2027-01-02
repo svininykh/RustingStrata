@@ -540,10 +540,11 @@ pub trait Backend: Send {
     /// Order the next `copy_independent` transfer after a previously recorded `main_mark` on the compute queue,
     /// GPU-side, so a reused staging slot is never overwritten before its previous reader completes.
     fn copy_waits(&self, _main_mark: usize) -> anyhow::Result<()> { Ok(()) }
-    /// Whether MoE layer streaming supports a partial GPU expert cache (CPU expert miss recovery).
-    /// Backends whose MoE combines can stall and resume via conditional rendering (Vulkan) require
-    /// every routed expert to remain resident in VRAM while layer streaming is active.
+    /// Whether MoE layer streaming supports CPU expert misses in all supported streaming modes.
     fn moe_stream_partial_cache_supported(&self) -> bool { false }
+    /// Whether synchronous MoE streaming may use the explicit CPU expert handoff.
+    /// Requires a host-visible route completion signal and an unconditional GPU combine.
+    fn moe_stream_sync_handoff_supported(&self) -> bool { false }
     fn side_mark(&self) -> anyhow::Result<usize> { Ok(0) }
     fn main_waits(&self, _side_mark: usize) -> anyhow::Result<()> { Ok(()) }
     fn main_mark(&self) -> anyhow::Result<usize> { Ok(0) }

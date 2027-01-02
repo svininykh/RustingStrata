@@ -907,6 +907,43 @@ pub(crate) fn validate_resident_layers(m: &Model<'_>, resident_layers: usize) ->
     Ok(())
 }
 
+/// Shared admission contract for budget estimates and the loaded explicit-handoff path.
+pub(super) fn partial_stream_handoff(
+    m: &Model<'_>, gpu: &dyn Backend, config: WeightStreamConfig,
+) -> Result<(), &'static str> {
+    if config != WeightStreamConfig::sync() {
+        return Err("partial expert residency requires --weight-stream sync with one staging buffer and no lookahead");
+    }
+    if !gpu.moe_stream_sync_handoff_supported() || !gpu.moe_explicit_handoff() {
+        return Err("partial expert residency needs supported Vulkan explicit handoff (STRATA_VK_MOE_PARTIAL_STREAM=1 on Intel integrated graphics)");
+    }
+    if !matches!(m.cfg.arch.as_str(), "qwen3moe" | "qwen35moe")
+        || !(0..m.cfg.n_layer).any(|il| m.cfg.is_moe_layer(il))
+        || m.cfg.hadamard.is_some()
+    {
+        return Err("partial expert streaming supports Qwen3 MoE and Qwen3.5 MoE without Hadamard rotation");
+    }
+    if crate::expert_cache::map_wanted(m) || super::HostShare::will_build(m, gpu) {
+        return Err("partial expert streaming needs owned expert pools and CPU miss recovery");
+    }
+    if gpu.moe_prefetch_supported() && std::env::var_os("STRATA_MOE_PREFETCH").is_some_and(|v| v != "0") {
+        return Err("partial expert streaming requires STRATA_MOE_PREFETCH=0");
+    }
+    Ok(())
+}
+
+fn planned_stream_experts(m: &Model<'_>, gpu: &dyn Backend) -> anyhow::Result<crate::gpu_arena::ExpertBudgetReservation> {
+    let target = super::expert_cache_override_bytes()?.unwrap_or(0)
+        .min(crate::expert_cache::full_cache_bytes(m)?);
+    GpuModel::planned_expert_reservation(m, gpu, target)
+}
+
+pub(super) fn stream_handoff_mailbox_bytes(m: &Model<'_>) -> anyhow::Result<usize> {
+    let c = &m.cfg;
+    let layers = (0..c.n_layer).rfind(|&il| c.is_moe_layer(il)).map_or(0, |il| il + 1);
+    crate::cpu_worker::Mailbox::try_new(c.n_expert_used, c.n_embd)?.layer_byte_offset(layers)
+}
+
 /// Validate that `m` can execute cleanly under dense streaming (`range`, `ns`, speculative/adapter features, and layer layout).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_load(
@@ -934,6 +971,12 @@ pub(super) fn prepare_load(
     (free0, total0): (usize, usize),
 ) -> anyhow::Result<(DenseStreamBudget, DenseStreamLayout)> {
     let layout = plan_dense_stream_for_placement(m, plan, gpu.name())?;
+    if layout.has_streamed_layers() && m.cfg.is_moe() && gpu.moe_stream_sync_handoff_supported()
+        && let Some(bytes) = super::expert_cache_override_bytes()?
+        && bytes < crate::expert_cache::full_cache_bytes(m)?
+    {
+        partial_stream_handoff(m, gpu, cfg).map_err(anyhow::Error::msg)?;
+    }
     let res = layout.resident_layers;
     let b = compute_budget_for_layout(m, gpu, ctx, chunk, vram_margin, cfg, &layout)?;
     if let Some(cap) = host_cap {
@@ -1936,6 +1979,12 @@ pub(crate) fn coordinate_dense_and_expert_budget(
     experts: crate::gpu_arena::ExpertBudgetReservation,
     available_vram_bytes: usize,
 ) -> anyhow::Result<CoordinatedPlacement> {
+    let experts = if resident_layers < m.cfg.n_layer && m.cfg.is_moe() && partial_stream_handoff(m, gpu, config).is_ok() {
+        let planned = planned_stream_experts(m, gpu)?;
+        if planned.effective_protected_bytes()? > experts.effective_protected_bytes()? { planned } else { experts }
+    } else {
+        experts
+    };
     let protected = experts.effective_protected_bytes()?;
     let optimized = optimize_dense_placement(
         m,
@@ -2124,6 +2173,20 @@ pub(super) fn compute_budget_for_layout(
         .and_then(|n| n.checked_add(pf_bytes))
         .context("dense scratch budget overflow")?;
 
+    let active_moe = layout.has_streamed_layers() && c.is_moe();
+    let explicit_handoff = active_moe && partial_stream_handoff(m, gpu, config).is_ok();
+    let required_experts = if explicit_handoff {
+        planned_stream_experts(m, gpu)?.effective_protected_bytes()?
+    } else if active_moe && !gpu.moe_stream_partial_cache_supported() {
+        crate::expert_cache::full_cache_bytes(m)?
+    } else {
+        0
+    };
+    let scratch = if explicit_handoff {
+        scratch.checked_add(stream_handoff_mailbox_bytes(m)?).context("dense handoff budget overflow")?
+    } else {
+        scratch
+    };
     let runtime_reserve = super::lazy_scratch_for_backend(gpu_name, c, pf_rows.max(TMAX));
 
     let effective_prefetch = if config.mode == WeightStreamMode::Async
@@ -2145,12 +2208,7 @@ pub(super) fn compute_budget_for_layout(
         resident_dense_alloc_bytes,
         arena_enabled,
         lm_head: head_layout.bytes,
-        // Only an active stream without CPU miss recovery requires every routed expert.
-        required_experts: if resident_layers < c.n_layer && c.is_moe() && !gpu.moe_stream_partial_cache_supported() {
-            crate::expert_cache::full_cache_bytes(m)?
-        } else {
-            0
-        },
+        required_experts,
         staging_slot,
         staging,
         staging_alloc_bytes,
@@ -2710,6 +2768,7 @@ pub(super) mod tests {
     pub(in crate::gpu_model) struct MockGpu {
         name: &'static str,
         capability: AsyncCopyCapability,
+        explicit_handoff: AtomicBool,
         next_addr: AtomicU64,
         total_vram: usize,
         free_vram: AtomicUsize,
@@ -2754,6 +2813,7 @@ pub(super) mod tests {
             Arc::new(Self {
                 name,
                 capability,
+                explicit_handoff: AtomicBool::new(false),
                 next_addr: AtomicU64::new(0x10000),
                 total_vram,
                 free_vram: AtomicUsize::new(free_vram),
@@ -2919,6 +2979,9 @@ pub(super) mod tests {
         fn moe_stream_partial_cache_supported(&self) -> bool {
             matches!(self.0.name, "cuda" | "hip")
         }
+        fn moe_stream_sync_handoff_supported(&self) -> bool { self.0.name == "vulkan" }
+        fn moe_explicit_handoff(&self) -> bool { self.0.explicit_handoff.load(Ordering::Relaxed) }
+        fn moe_indirect_supported(&self) -> bool { self.moe_explicit_handoff() }
         fn main_mark(&self) -> anyhow::Result<usize> {
             let id = self.0.next_mark.fetch_add(1, Ordering::Relaxed);
             self.0.record(MockEvent::MainMark(id));
@@ -3651,14 +3714,35 @@ pub(super) mod tests {
         assert_eq!(state.pending_bytes(true, true).unwrap(), 0);
         let resident = compute_budget(&m, &vk_handle, 64, 4, m.cfg.n_layer, 512, WeightStreamConfig::sync()).unwrap();
         assert_eq!(resident.required_experts, 0);
-        GpuModel::check_moe_stream_cache(&vk_handle, Some(full_cache)).unwrap();
+        GpuModel::check_moe_stream_cache(&m, &vk_handle, WeightStreamConfig::sync(), Some(full_cache), true).unwrap();
         let vk_partial = crate::expert_cache::ExpertCache::new(&m, &vk_handle, partial_budget, 0, 0..m.cfg.n_layer).unwrap();
         assert!(!vk_partial.fully_resident() && !vk_partial.mapped());
-        let vk_err = GpuModel::check_moe_stream_cache(&vk_handle, Some(&vk_partial)).unwrap_err();
+        let vk_err = GpuModel::check_moe_stream_cache(&m, &vk_handle, WeightStreamConfig::sync(), Some(&vk_partial), true).unwrap_err();
         assert!(
             vk_err.to_string().contains("MoE layer streaming on vulkan currently requires every expert"),
             "unexpected Vulkan error: {vk_err:#}"
         );
+
+        vk_mock.explicit_handoff.store(true, Ordering::Relaxed);
+        for addressing in [crate::expert_cache::ExpertAddressing::Contiguous, crate::expert_cache::ExpertAddressing::Indirect] {
+            let partial = crate::expert_cache::ExpertCache::new_with_addressing(
+                &m, &vk_handle, partial_budget, 0, 0..m.cfg.n_layer, None, addressing,
+            ).unwrap();
+            assert_eq!(partial.addressing(), addressing);
+            assert!(!partial.fully_resident());
+            GpuModel::check_moe_stream_cache(&m, &vk_handle, WeightStreamConfig::sync(), Some(&partial), true).unwrap();
+            assert!(GpuModel::check_moe_stream_cache(&m, &vk_handle, WeightStreamConfig::sync(), Some(&partial), false).is_err());
+            for config in [WeightStreamConfig::async_single(), WeightStreamConfig::async_double_prefetch()] {
+                let err = GpuModel::check_moe_stream_cache(&m, &vk_handle, config, Some(&partial), true).unwrap_err();
+                assert!(err.to_string().contains("--weight-stream sync"));
+            }
+            let reservation = partial.budget_reservation(0).unwrap();
+            let coordinated = coordinate_dense_and_expert_budget(
+                &m, &vk_handle, 64, 4, 2, 512, WeightStreamConfig::sync(), reservation, 512 << 20,
+            ).unwrap();
+            assert_eq!(coordinated.optimized.baseline.preserved_expert_cache_bytes, reservation.effective_protected_bytes().unwrap());
+            assert_eq!(coordinated.optimized.selected.preserved_expert_cache_bytes, coordinated.optimized.baseline.preserved_expert_cache_bytes);
+        }
 
         // CUDA and HIP allow partial expert caches under MoE layer streaming.
         for backend in ["cuda", "hip"] {
@@ -3670,7 +3754,7 @@ pub(super) mod tests {
             let partial = crate::expert_cache::ExpertCache::new(&m, &handle, partial_budget, 0, 0..m.cfg.n_layer).unwrap();
             assert!(!partial.fully_resident(), "{backend}: expected partial expert cache");
             assert!(!partial.mapped(), "{backend}: expected non-mapped expert cache");
-            GpuModel::check_moe_stream_cache(&handle, Some(&partial)).unwrap();
+            GpuModel::check_moe_stream_cache(&m, &handle, WeightStreamConfig::async_double(), Some(&partial), true).unwrap();
         }
     }
 
