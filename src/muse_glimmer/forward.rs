@@ -1,11 +1,24 @@
 //! Muse Glimmer 1.5 text forward, mirroring llama.cpp `src/models/muse-glimmer.cpp`.
 //! Dense transformer: pre/post RMS norms around attention and FFN, gated attention, QK-norm, NORM RoPE on the
 //! sliding-window layers only, `[L,L,L,G]` attention pattern, final logit scaling and tanh softcap.
-use super::dev::{LayerRef, MuseDev};
+//!
+//! Supports full-GPU residency, pure CPU execution, and opt-in fixed complete-layer mixed
+//! GPU-prefix + CPU-tail execution with explicit activation handoff and independent output head.
+use super::dev::{LayerRef, MuseDev, ROWS0, window_rows};
+use crate::backend::{ATT_SPLITS, upload_type};
 use crate::deepseek::mat::{Mat, matvec_rows};
 use crate::deepseek::ops::{rms_norm, rms_norm_w};
 use crate::gguf::Gguf;
+use crate::gpu_arena::{
+    DeviceCapabilityDesc, DeviceLedger, DeviceSupport, ExecutionMode,
+    HeadResourceDesc, LayerOwnership, LayerResourceDesc, LayerTensorSpec,
+    ModelPlacementDesc, OutputHeadPolicy, PlacementControls,
+    PlacementDiagnostics, PlacementStrategy, StorageStrategy,
+    effective_placement_controls, select_initial_placement, sync_ledger_to_plan,
+};
+use crate::gpu_arena::weights::standalone_alloc_bytes;
 use crate::ops::{sigmoid, silu};
+use crate::quant::GgmlType;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 
@@ -158,10 +171,44 @@ struct Layer<'a> {
     post_ffw_norm: Vec<f32>,
 }
 
+impl<'a> Layer<'a> {
+    fn mats_mut(&mut self) -> [&mut Mat<'a>; 8] {
+        [
+            &mut self.wq,
+            &mut self.wk,
+            &mut self.wv,
+            &mut self.wgate,
+            &mut self.wo,
+            &mut self.ffn_gate,
+            &mut self.ffn_up,
+            &mut self.ffn_down,
+        ]
+    }
+
+    #[allow(dead_code)]
+    fn mats(&self) -> [&Mat<'a>; 8] {
+        [
+            &self.wq,
+            &self.wk,
+            &self.wv,
+            &self.wgate,
+            &self.wo,
+            &self.ffn_gate,
+            &self.ffn_up,
+            &self.ffn_down,
+        ]
+    }
+}
+
 fn vec_f32(g: &Gguf, name: &str) -> Result<Vec<f32>> {
     let t = g.tensors.get(name).with_context(|| format!("missing tensor {name}"))?;
     Ok(crate::weights::Tensor { ty: crate::quant::GgmlType::from_u32(t.ty)?, cols: t.dims[0] as usize,
         rows: t.dims.iter().skip(1).product::<u64>() as usize, data: g.bytes(t), scale: 1.0 }.to_f32())
+}
+
+pub(super) struct MusePlacementRuntime {
+    pub ledger: DeviceLedger,
+    pub diag: PlacementDiagnostics,
 }
 
 pub struct MuseModel<'a> {
@@ -172,22 +219,134 @@ pub struct MuseModel<'a> {
     layers: Vec<Layer<'a>>,
     k_cache: Vec<Vec<f32>>,
     v_cache: Vec<Vec<f32>>,
-    /// Absolute position of row 0 of each layer's K/V cache (sliding-window layers drop old rows).
+    /// Absolute position of row 0 of each CPU-executed layer's K/V cache (sliding-window layers drop old rows).
     cache_base: Vec<usize>,
     pub toks: Vec<u32>,
     capture_layers: Vec<usize>,
     pending_feats: Vec<Vec<f32>>,
-    /// Set when the whole model runs on the GPU; the K/V caches above then stay empty.
+    /// Set when `gpu_layers > 0` runs on `MuseDev` (full GPU or contiguous `0..gpu_layers` prefix).
     dev: Option<MuseDev>,
+    /// Number of leading complete layers (`0..=cfg.n_layer`) executed on `MuseDev`.
+    gpu_layers: usize,
+    /// Shared fixed placement runtime state when opt-in placement controls are active.
+    placement_rt: Option<MusePlacementRuntime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Want { None, Last, All }
 
-/// Share one upload and readback across projections with the same input.
-/// On a partially offloaded layer keep CPU matrices batched and split only
-/// the resident matrices into decode-sized launches during verification.
-/// Up to four rows take the decode kernels either way, so a decode step shares its round trip too.
+const MUSE_DENSE_ARENA_MAX: usize = 16 << 20;
+
+fn tensor_spec_from_bytes(data: &[u8], ty: GgmlType) -> LayerTensorSpec {
+    let logical = data.len();
+    let compute = if ty == GgmlType::F16 { logical.saturating_mul(2) } else { logical };
+    let arena_eligible = upload_type(ty) == ty && logical <= MUSE_DENSE_ARENA_MAX;
+    LayerTensorSpec::new(Some(data.as_ptr() as usize), logical, compute, arena_eligible)
+}
+
+fn effective_muse_ctx(cfg: &MuseConfig) -> usize {
+    match crate::CTX.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => cfg.n_ctx.min(8192),
+        n => n,
+    }
+}
+
+fn build_muse_placement_desc_from_gguf(
+    cfg: &MuseConfig,
+    g: &Gguf,
+    chunk: usize,
+    dev_cap: Option<&DeviceCapabilityDesc>,
+) -> Result<ModelPlacementDesc> {
+    let gpu_name = dev_cap.map_or("vulkan", |d| d.backend_name.as_str());
+    let eff_ctx = effective_muse_ctx(cfg);
+    let kvw = cfg.n_head_kv * cfg.head_dim;
+    let f16_kv_row_bytes = 2 * 2 * kvw; // K + V in F16
+    let f32_kv_row_bytes = 2 * 4 * kvw; // K + V in CPU F32
+    let swa_gpu_rows = window_rows(cfg.window, chunk);
+    let global_gpu_rows = ROWS0.max(eff_ctx);
+    let swa_cpu_rows = (cfg.window + 256).min(eff_ctx.max(cfg.window));
+
+    let mat_names = [
+        "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_gate.weight",
+        "attn_output.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+    ];
+    let norm_bytes_per_layer = 4 * standalone_alloc_bytes(4 * cfg.n_embd, gpu_name)
+        + 2 * standalone_alloc_bytes(4 * cfg.head_dim, gpu_name);
+
+    let mut layers = Vec::with_capacity(cfg.n_layer);
+    for il in 0..cfg.n_layer {
+        let mut tensors = Vec::with_capacity(8);
+        for n in mat_names {
+            let name = format!("blk.{il}.{n}");
+            let t = g.tensors.get(&name).with_context(|| format!("missing tensor {name}"))?;
+            let ty = GgmlType::from_u32(t.ty)?;
+            tensors.push(tensor_spec_from_bytes(g.bytes(t), ty));
+        }
+        let kv_dev = if cfg.swa[il] {
+            standalone_alloc_bytes(swa_gpu_rows * (f16_kv_row_bytes / 2), gpu_name) * 2
+        } else {
+            standalone_alloc_bytes(global_gpu_rows * (f16_kv_row_bytes / 2), gpu_name) * 2
+        };
+        let cpu_kv = if cfg.swa[il] {
+            swa_cpu_rows * f32_kv_row_bytes
+        } else {
+            eff_ctx * f32_kv_row_bytes
+        };
+        layers.push(LayerResourceDesc {
+            layer_index: il,
+            phys_layer: il,
+            tensors,
+            aux_device_bytes: norm_bytes_per_layer,
+            kv_device_bytes: kv_dev,
+            kv_host_bytes: 0,
+            cpu_kv_bytes: cpu_kv,
+            saved_state_bytes: 0,
+            scratch_peak_bytes: 0,
+            staging_peak_bytes: 0,
+            support: if cfg.head_dim == 128 {
+                DeviceSupport::CpuAndGpu
+            } else {
+                DeviceSupport::CpuOnly
+            },
+            ownership: LayerOwnership::ExclusiveModel,
+        });
+    }
+
+    let out_t = g.tensors.get("output.weight").context("missing tensor output.weight")?;
+    let out_ty = GgmlType::from_u32(out_t.ty)?;
+    let head = HeadResourceDesc {
+        tensors: vec![tensor_spec_from_bytes(g.bytes(out_t), out_ty)],
+        weight_quant: format!("{out_ty:?}"),
+        norm_device_bytes: standalone_alloc_bytes(4 * cfg.n_embd, gpu_name),
+        hidden_input_bytes: standalone_alloc_bytes(2 * 4 * cfg.n_embd, gpu_name),
+        argmax_bytes: standalone_alloc_bytes(4, gpu_name),
+        aux_device_bytes: 0,
+        logits_scratch_bytes: standalone_alloc_bytes(4 * 4 * cfg.n_vocab, gpu_name),
+        support: DeviceSupport::CpuAndGpu,
+        ownership: LayerOwnership::ExclusiveModel,
+    };
+
+    let steps_bytes = standalone_alloc_bytes(4 * 4 * super::dev::STEPS, gpu_name);
+    let part_bytes = standalone_alloc_bytes(
+        4 * 4 * cfg.n_head * ATT_SPLITS * (cfg.head_dim + 2),
+        gpu_name,
+    );
+    let scr_bytes = standalone_alloc_bytes(super::dev::scratch_bytes(cfg, chunk), gpu_name);
+
+    Ok(ModelPlacementDesc {
+        arch: ARCH.to_string(),
+        n_layer: cfg.n_layer,
+        n_embd: cfg.n_embd,
+        ctx: eff_ctx,
+        chunk,
+        fixed_scratch_bytes: scr_bytes,
+        fixed_aux_bytes: steps_bytes + part_bytes,
+        owned_host_only_bytes: 0,
+        layers,
+        head,
+    })
+}
+
 fn project<const N: usize>(ms: [Mat; N], x: &[f32], nt: usize, verify: bool) -> [Vec<f32>; N] {
     use crate::deepseek::mat::dev;
     let decode = verify || nt <= 4;
@@ -248,8 +407,18 @@ fn prompt_chunk() -> usize {
 
 impl<'a> MuseModel<'a> {
     pub fn new(g: &'a Gguf) -> Result<Self> {
+        let controls = effective_placement_controls()?;
+        if controls.is_active() {
+            return Self::new_with_controls(g, &controls);
+        }
+        Self::new_default(g)
+    }
+
+    /// Original upstream load path (preserved verbatim when opt-in placement controls are inactive).
+    fn new_default(g: &'a Gguf) -> Result<Self> {
         let cfg = MuseConfig::from_gguf(g)?;
-        let scr_bytes = super::dev::scratch_bytes(&cfg, prompt_chunk());
+        let chunk = prompt_chunk();
+        let scr_bytes = super::dev::scratch_bytes(&cfg, chunk);
         let mat_names = [
             "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_gate.weight",
             "attn_output.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
@@ -313,18 +482,288 @@ impl<'a> MuseModel<'a> {
             capture_layers: Vec::new(),
             pending_feats: Vec::new(),
             dev: None,
+            gpu_layers: 0,
+            placement_rt: None,
             cfg,
         };
         if let Some(d) = crate::deepseek::mat::dev::get() {
             let d = d.lock().unwrap();
-            m.dev = MuseDev::new(&d, &m.cfg, &layer_refs(&m.layers), &m.out_w, &m.out_norm, prompt_chunk());
+            m.dev = MuseDev::new(&d, &m.cfg, &layer_refs(&m.layers), &m.out_w, &m.out_norm, chunk);
             if let Some(md) = &m.dev {
+                m.gpu_layers = md.gpu_layers();
                 crate::say!("Muse Glimmer GPU attention enabled: {}", md.summary());
             } else {
                 crate::say!("attention runs on the CPU: not every layer is in VRAM, or the backend has no kernels for it");
             }
         }
         Ok(m)
+    }
+
+    /// Construct `MuseModel` using the shared `gpu_arena` complete-layer placement planner.
+    pub fn new_with_controls(g: &'a Gguf, controls: &PlacementControls) -> Result<Self> {
+        let cfg = MuseConfig::from_gguf(g)?;
+        let chunk = prompt_chunk();
+        let scr_bytes = super::dev::scratch_bytes(&cfg, chunk);
+        let resolved_strat = controls.resolved_strategy();
+
+        // Probe GPU device 0 whenever GPU layers or GPU output head may be used.
+        let need_gpu_probe = resolved_strat != PlacementStrategy::Cpu
+            || controls.resolved_output_head() == OutputHeadPolicy::Gpu;
+        let dev_cap = if !need_gpu_probe {
+            None
+        } else if let Some(dev_mtx) = crate::deepseek::mat::dev::get() {
+            let d = dev_mtx.lock().unwrap();
+            let supports = cfg.head_dim == 128
+                && d.parts.first().is_some_and(|p| p.be.has_rope_pairs())
+                && !std::env::var("STRATA_MUSE_DEV").is_ok_and(|v| v == "0");
+            if supports && controls.gpu_layers != Some(0) {
+                d.reserve_scratch_on(0, scr_bytes);
+            }
+            d.part_capability(0, supports)
+        } else {
+            None
+        };
+
+        let desc = build_muse_placement_desc_from_gguf(&cfg, g, chunk, dev_cap.as_ref())?;
+        let (req, mut plan) = select_initial_placement(&desc, dev_cap.as_ref(), controls)?;
+
+        // Load layers 0..plan.gpu_layers on GPU part 0, and layers plan.gpu_layers..n_layer strictly on host.
+        let mut layers = Vec::with_capacity(cfg.n_layer);
+        let mut actual_gpu_layers = plan.gpu_layers;
+        for il in 0..cfg.n_layer {
+            let on_gpu = il < actual_gpu_layers;
+            let v = |n: &str| vec_f32(g, &format!("blk.{il}.{n}"));
+            let load_layer_mats = |use_gpu: bool| -> Result<[Mat<'a>; 8]> {
+                let names = [
+                    "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_gate.weight",
+                    "attn_output.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+                ];
+                let mut out = Vec::with_capacity(8);
+                for n in names {
+                    let full = format!("blk.{il}.{n}");
+                    let m = if use_gpu {
+                        Mat::load_on(g, &full, 0).with_context(|| full)?
+                    } else {
+                        Mat::load_host(g, &full).with_context(|| full)?
+                    };
+                    out.push(m);
+                }
+                Ok(out.try_into().ok().unwrap())
+            };
+
+            let mats = if on_gpu {
+                let candidate = load_layer_mats(true)?;
+                let all_resident = candidate.iter().all(|m| !m.host_only());
+                if all_resident {
+                    candidate
+                } else {
+                    // Preserve complete-layer boundary on unexpected partial upload failure without
+                    // calling per-matrix unload (`Dev::unload_dense_mat` is deferred to migration PR).
+                    ensure!(
+                        !req.require_full_gpu && !req.strict_manual,
+                        "Muse Glimmer GPU upload failed at layer {il} for required GPU placement"
+                    );
+                    let _ = candidate;
+                    if il == 0 {
+                        crate::deepseek::mat::dev::free();
+                    }
+                    actual_gpu_layers = il;
+                    load_layer_mats(false)?
+                }
+            } else {
+                load_layer_mats(false)?
+            };
+
+            let [wq, wk, wv, wgate, wo, ffn_gate, ffn_up, ffn_down] = mats;
+            layers.push(Layer {
+                attn_norm: v("attn_norm.weight")?,
+                wq,
+                wk,
+                wv,
+                wgate,
+                wo,
+                q_norm: v("attn_q_norm.weight")?,
+                k_norm: v("attn_k_norm.weight")?,
+                post_attn_norm: v("post_attention_norm.weight")?,
+                ffn_norm: v("ffn_norm.weight")?,
+                ffn_gate,
+                ffn_up,
+                ffn_down,
+                post_ffw_norm: v("post_ffw_norm.weight")?,
+            });
+        }
+
+        let want_gpu_head = plan.head_device.is_gpu();
+        let mut out_w = if want_gpu_head {
+            let loaded = Mat::load_on(g, "output.weight", 0)?;
+            if loaded.host_only() {
+                ensure!(
+                    !req.require_full_gpu && req.output_head_policy != OutputHeadPolicy::Gpu,
+                    "Muse Glimmer output.weight failed to upload for required GPU head placement"
+                );
+                Mat::load_host(g, "output.weight")?
+            } else {
+                loaded
+            }
+        } else {
+            Mat::load_host(g, "output.weight")?
+        };
+        let out_norm = vec_f32(g, "output_norm.weight")?;
+
+        // Build `MuseDev` whenever GPU transformer layers OR GPU output head are active.
+        let mut dev_engine = None;
+        if (actual_gpu_layers > 0 || !out_w.host_only())
+            && let Some(dev_mtx) = crate::deepseek::mat::dev::get()
+        {
+            let d = dev_mtx.lock().unwrap();
+            let head_spec = (!out_w.host_only()).then_some((&out_w, out_norm.as_slice()));
+            dev_engine = MuseDev::new_prefix(
+                &d,
+                &cfg,
+                &layer_refs(&layers),
+                actual_gpu_layers,
+                head_spec,
+                chunk,
+            );
+        }
+
+        if (actual_gpu_layers > 0 || !out_w.host_only()) && dev_engine.is_none() {
+            // Cleanly release the whole `Dev` context on init failure (avoids per-matrix unload).
+            ensure!(
+                !req.require_full_gpu
+                    && !req.strict_manual
+                    && req.output_head_policy != OutputHeadPolicy::Gpu,
+                "MuseDev initialization failed for required GPU placement ({actual_gpu_layers} GPU layers, head_gpu={want_gpu_head})"
+            );
+            out_w.gpu = None;
+            for layer in &mut layers[..actual_gpu_layers] {
+                for m in layer.mats_mut() {
+                    m.gpu = None;
+                }
+            }
+            crate::deepseek::mat::dev::free();
+            actual_gpu_layers = 0;
+        }
+
+        // Reconcile plan if runtime clamped `actual_gpu_layers` or head residency.
+        let actual_gpu_head = dev_engine.as_ref().is_some_and(MuseDev::has_gpu_head);
+        if actual_gpu_layers != plan.gpu_layers || actual_gpu_head != plan.head_device.is_gpu() {
+            if let Some(dc) = &dev_cap {
+                if let Ok(mut adjusted) = crate::gpu_arena::evaluate_prefix_placement(
+                    &desc,
+                    dc,
+                    &req,
+                    actual_gpu_layers,
+                    actual_gpu_head,
+                ) {
+                    adjusted.fallback_reason = Some(format!(
+                        "runtime clamped placement from {} to {} GPU layers",
+                        plan.gpu_layers, actual_gpu_layers
+                    ));
+                    plan = adjusted;
+                }
+            }
+        }
+
+        let (total_vram, free_vram, uma) = dev_cap.as_ref().map_or(
+            (0, 0, true),
+            |dc| (dc.total_bytes, dc.free_bytes, dc.uma),
+        );
+        let mut ledger = DeviceLedger::new(
+            total_vram,
+            free_vram,
+            plan.effective_reserve_bytes,
+            uma,
+            StorageStrategy::Contiguous,
+        );
+        sync_ledger_to_plan(&mut ledger, &plan);
+        let tracked_bytes = crate::deepseek::mat::dev::opened()
+            .map(|dm| dm.lock().unwrap().bytes())
+            .filter(|_| actual_gpu_layers > 0 || actual_gpu_head);
+        let diag = PlacementDiagnostics::from_plan(
+            ARCH,
+            resolved_strat,
+            dev_cap.as_ref(),
+            &plan,
+            tracked_bytes,
+        );
+
+        if let Some(md) = &dev_engine {
+            if actual_gpu_layers == cfg.n_layer && md.has_gpu_head() {
+                crate::say!("Muse Glimmer GPU attention enabled: {}", md.summary());
+            } else {
+                crate::say!(
+                    "Muse Glimmer mixed GPU/CPU execution enabled: {}/{} layers on GPU ({}), {} layers on CPU, output_head={}",
+                    actual_gpu_layers,
+                    cfg.n_layer,
+                    md.summary(),
+                    cfg.n_layer - actual_gpu_layers,
+                    if md.has_gpu_head() { "gpu" } else { "cpu" }
+                );
+            }
+        } else {
+            crate::say!(
+                "Muse Glimmer CPU-only execution enabled: 0/{} layers on GPU, output_head=cpu",
+                cfg.n_layer
+            );
+        }
+        if controls.diagnostics {
+            crate::say!("{}", diag.summary_line());
+        } else {
+            crate::detail!("{}", diag.summary_line());
+        }
+
+        let n = cfg.n_layer;
+        Ok(Self {
+            tok_embd: Mat::load_host(g, "token_embd.weight")?,
+            out_norm,
+            out_w,
+            layers,
+            k_cache: (0..n).map(|_| Vec::new()).collect(),
+            v_cache: (0..n).map(|_| Vec::new()).collect(),
+            cache_base: vec![0; n],
+            toks: Vec::new(),
+            capture_layers: Vec::new(),
+            pending_feats: Vec::new(),
+            dev: dev_engine,
+            gpu_layers: actual_gpu_layers,
+            placement_rt: Some(MusePlacementRuntime {
+                ledger,
+                diag,
+            }),
+            cfg,
+        })
+    }
+
+    pub fn gpu_layers(&self) -> usize {
+        self.gpu_layers
+    }
+
+    pub fn cpu_layers(&self) -> usize {
+        self.cfg.n_layer.saturating_sub(self.gpu_layers)
+    }
+
+    pub fn head_on_gpu(&self) -> bool {
+        self.dev.as_ref().is_some_and(MuseDev::has_gpu_head)
+    }
+
+    pub fn execution_mode(&self) -> ExecutionMode {
+        let head_gpu = self.head_on_gpu();
+        if self.gpu_layers == 0 && !head_gpu {
+            ExecutionMode::CpuOnly
+        } else if self.gpu_layers == self.cfg.n_layer && head_gpu {
+            ExecutionMode::FullGpu
+        } else {
+            ExecutionMode::MixedCpuGpu
+        }
+    }
+
+    pub fn placement_diagnostics(&self) -> Option<&PlacementDiagnostics> {
+        self.placement_rt.as_ref().map(|rt| &rt.diag)
+    }
+
+    pub fn placement_ledger(&self) -> Option<&DeviceLedger> {
+        self.placement_rt.as_ref().map(|rt| &rt.ledger)
     }
 
     pub fn set_capture_layers(&mut self, layers: Vec<usize>) {
@@ -348,18 +787,27 @@ impl<'a> MuseModel<'a> {
         self.cache_base.fill(0);
         self.toks.clear();
         self.pending_feats.clear();
-        if let (Some(m), Some(d)) = (&mut self.dev, crate::deepseek::mat::dev::get()) { m.reset(&d.lock().unwrap(), &self.cfg); }
+        if let (Some(m), Some(d)) = (&mut self.dev, crate::deepseek::mat::dev::get()) {
+            m.reset(&d.lock().unwrap(), &self.cfg);
+        }
     }
 
-    /// Whether the live KV cache holds every row needed to rewind cleanly to `keep` tokens.
+    /// Whether the live KV cache holds every row needed to rewind cleanly to `keep` tokens
+    /// across BOTH GPU-prefix SWA layers (`0..gpu_layers`) and CPU-tail SWA layers (`gpu_layers..n_layer`).
     pub fn can_rewind(&self, keep: usize) -> bool {
         if keep == 0 || keep > self.toks.len() { return false; }
-        if let Some(dev) = &self.dev {
+        let gpu_ok = if let Some(dev) = &self.dev {
+            let any_gpu_swa = self.cfg.swa[..self.gpu_layers].iter().any(|&w| w);
             let base = dev.swa_base();
-            base == 0 || keep >= base.saturating_add(self.cfg.window)
+            !any_gpu_swa || base == 0 || keep >= base.saturating_add(self.cfg.window)
         } else {
-            self.cfg.swa.iter().zip(&self.cache_base).all(|(&swa, &b)| !swa || b == 0 || keep >= b.saturating_add(self.cfg.window))
-        }
+            true
+        };
+        let cpu_ok = self.cfg.swa[self.gpu_layers..]
+            .iter()
+            .zip(&self.cache_base[self.gpu_layers..])
+            .all(|(&swa, &b)| !swa || b == 0 || keep >= b.saturating_add(self.cfg.window));
+        gpu_ok && cpu_ok
     }
 
     /// Rewind the KV cache to `keep` tokens when SWA invariants hold; otherwise reset completely and return false.
@@ -370,13 +818,11 @@ impl<'a> MuseModel<'a> {
         }
         self.toks.truncate(keep);
         self.pending_feats.clear();
-        if self.dev.is_none() {
-            let kvw = self.cfg.n_head_kv * self.cfg.head_dim;
-            for il in 0..self.cfg.n_layer {
-                let rows = keep - self.cache_base[il];
-                self.k_cache[il].truncate(rows * kvw);
-                self.v_cache[il].truncate(rows * kvw);
-            }
+        let kvw = self.cfg.n_head_kv * self.cfg.head_dim;
+        for il in self.gpu_layers..self.cfg.n_layer {
+            let rows = keep - self.cache_base[il];
+            self.k_cache[il].truncate(rows * kvw);
+            self.v_cache[il].truncate(rows * kvw);
         }
         true
     }
@@ -445,9 +891,22 @@ impl<'a> MuseModel<'a> {
         o
     }
 
-    fn logits_for(&self, x: &[f32], rows: &[usize]) -> Vec<Vec<f32>> {
+    fn logits_for(&mut self, x: &[f32], rows: &[usize]) -> Vec<Vec<f32>> {
         let cfg = &self.cfg;
         let n = cfg.n_embd;
+        if let (Some(md), Some(dev_mtx)) = (&self.dev, crate::deepseek::mat::dev::get())
+            && md.has_gpu_head()
+        {
+            let d = dev_mtx.lock().unwrap();
+            let raw = md
+                .project_host_hidden(&d, cfg, &self.out_w, x, rows)
+                .unwrap_or_else(|e| panic!("Muse Glimmer GPU output head projection failed: {e:#}"));
+            if let Some(rt) = &mut self.placement_rt {
+                rt.diag.record_head_hidden_transfer(rows.len() * n * std::mem::size_of::<f32>());
+                rt.diag.record_logits_readback(raw.len() * std::mem::size_of::<f32>());
+            }
+            return self.cap_logits(&raw);
+        }
         let mut h = vec![0f32; rows.len() * n];
         let mut tmp = vec![0f32; n];
         for (i, &t) in rows.iter().enumerate() {
@@ -468,7 +927,110 @@ impl<'a> MuseModel<'a> {
         }).collect()
     }
 
-    /// Forward `seq` tokens, appending their K/V rows (and captured layer features).
+    /// Controlled error check for callers wanting a non-panicking `Result` step interface.
+    pub fn try_step(&mut self, tok: u32) -> Result<Vec<f32>> {
+        let out = self.forward_seq(&[(tok, None)], Want::Last);
+        Ok(out.into_iter().next().unwrap_or_default())
+    }
+
+    /// Eligible unconstrained greedy decode step using reduced-readback GPU argmax (4 B D2H)
+    /// when a GPU output head is active, `capture_layers` is empty, and `logit_scale > 0`.
+    /// Falls back automatically to `try_step` + CPU argmax otherwise.
+    pub fn try_step_greedy(&mut self, tok: u32) -> Result<u32> {
+        let can_gpu_argmax = self.head_on_gpu()
+            && self.capture_layers.is_empty()
+            && self.cfg.logit_scale > 0.0;
+        if !can_gpu_argmax {
+            let logits = self.try_step(tok)?;
+            return Ok(crate::ops::argmax(&logits) as u32);
+        }
+        let n = self.cfg.n_embd;
+        let eps = self.cfg.eps;
+        let post_eps = self.cfg.post_eps;
+        let n_layer = self.cfg.n_layer;
+        let p0 = self.toks.len();
+        self.toks.push(tok);
+        let mut raw = vec![0f32; n];
+        let mut x = vec![0f32; n];
+        self.tok_embd.row_into(tok as usize, &mut raw);
+        rms_norm(&raw, eps, &mut x);
+
+        let token_id = if self.gpu_layers == n_layer {
+            let dev_mtx = crate::deepseek::mat::dev::get()
+                .context("Dev unavailable for full-GPU greedy step")?;
+            let d = dev_mtx.lock().unwrap();
+            let refs = layer_refs(&self.layers);
+            let md = self.dev.as_mut().context("MuseDev missing in FullGpu greedy step")?;
+            let id = md.forward_greedy(&d, &self.cfg, &refs, &self.out_w, &x, p0)?;
+            if let Some(rt) = &mut self.placement_rt {
+                rt.diag.record_argmax_readback(std::mem::size_of::<u32>());
+            }
+            id
+        } else {
+            let cpu_start = self.gpu_layers;
+            if cpu_start > 0 {
+                let dev_mtx = crate::deepseek::mat::dev::get()
+                    .context("Dev unavailable for mixed GPU prefix greedy step")?;
+                let d = dev_mtx.lock().unwrap();
+                let refs = layer_refs(&self.layers);
+                let md = self.dev.as_mut().context("MuseDev missing in mixed greedy step")?;
+                x = md.forward_prefix(&d, &self.cfg, &refs, &x, p0, 1, false, &[], |_, _| {})?;
+                if let Some(rt) = &mut self.placement_rt {
+                    rt.diag.record_handoff(n * std::mem::size_of::<f32>());
+                }
+            }
+            let (nh, nkv, hd) = (self.cfg.n_head, self.cfg.n_head_kv, self.cfg.head_dim);
+            let (qw, kvw) = (nh * hd, nkv * hd);
+            let angles = rope_table(p0, 1, hd, self.cfg.rope_base);
+            let mut tmp_n = vec![0f32; n];
+            let mut tmp = vec![0f32; hd];
+            for il in cpu_start..n_layer {
+                let l = &self.layers[il];
+                let mut nrm = vec![0f32; n];
+                rms_norm_w(&x, &l.attn_norm, eps, &mut nrm);
+                let [mut q, mut k, v, mut gate] = project([l.wq, l.wk, l.wv, l.wgate], &nrm, 1, false);
+                let roped = self.cfg.rope[il];
+                for h in q[..qw].chunks_exact_mut(hd) {
+                    rms_norm_w(h, &l.q_norm, eps, &mut tmp);
+                    h.copy_from_slice(&tmp);
+                    if roped { rotate(h, &angles); }
+                }
+                for h in k[..kvw].chunks_exact_mut(hd) {
+                    rms_norm_w(h, &l.k_norm, eps, &mut tmp);
+                    h.copy_from_slice(&tmp);
+                    if roped { rotate(h, &angles); }
+                }
+                self.k_cache[il].extend_from_slice(&k);
+                self.v_cache[il].extend_from_slice(&v);
+                let mut att = self.attention(il, &q, p0, 1);
+                for (a, g) in att.iter_mut().zip(&mut gate) { *a *= sigmoid(*g); }
+                let [ao] = project([l.wo], &att, 1, false);
+                let mut an = vec![0f32; n];
+                rms_norm_w(&ao, &l.post_attn_norm, post_eps, &mut tmp_n);
+                for j in 0..n { an[j] = tmp_n[j] + x[j]; }
+                let mut fnrm = vec![0f32; n];
+                rms_norm_w(&an, &l.ffn_norm, eps, &mut fnrm);
+                let fd = ffn(l.ffn_gate, l.ffn_up, l.ffn_down, &fnrm, 1, false);
+                let mut xn = vec![0f32; n];
+                rms_norm_w(&fd, &l.post_ffw_norm, post_eps, &mut tmp_n);
+                for j in 0..n { xn[j] = tmp_n[j] + an[j]; }
+                x = xn;
+            }
+            self.trim_cache();
+            let dev_mtx = crate::deepseek::mat::dev::get()
+                .context("Dev unavailable for independent GPU head greedy step")?;
+            let d = dev_mtx.lock().unwrap();
+            let md = self.dev.as_ref().context("MuseDev missing for GPU head greedy step")?;
+            let id = md.project_host_hidden_greedy(&d, &self.cfg, &self.out_w, &x)?;
+            if let Some(rt) = &mut self.placement_rt {
+                rt.diag.record_head_hidden_transfer(n * std::mem::size_of::<f32>());
+                rt.diag.record_argmax_readback(std::mem::size_of::<u32>());
+            }
+            id
+        };
+        Ok(token_id)
+    }
+
     fn forward_seq(&mut self, seq: &[(u32, Option<&[f32]>)], want: Want) -> Vec<Vec<f32>> {
         let nt = seq.len();
         if nt == 0 { return Vec::new(); }
@@ -502,7 +1064,11 @@ impl<'a> MuseModel<'a> {
             }
         }
 
-        if let Some(m) = &mut self.dev {
+        // Case 1: Full GPU residency (`0..n_layer` + GPU output head).
+        let full_gpu = self.gpu_layers == cfg.n_layer
+            && self.dev.as_ref().is_some_and(MuseDev::has_gpu_head);
+        if full_gpu {
+            let m = self.dev.as_mut().unwrap();
             let d = crate::deepseek::mat::dev::get().expect("the device forward was built on it").lock().unwrap();
             let rows = match want { Want::None => 0..0, Want::Last => nt - 1..nt, Want::All => 0..nt };
             let raw = m.forward(&d, cfg, &layer_refs(&self.layers), &self.out_w, &x, p0, nt, verify, rows, &self.capture_layers, |f| {
@@ -512,14 +1078,32 @@ impl<'a> MuseModel<'a> {
             return self.cap_logits(&raw);
         }
 
+        // Case 2: Mixed GPU prefix (`0..self.gpu_layers`) + explicit activation handoff to CPU tail.
+        let cpu_start = self.gpu_layers;
+        if cpu_start > 0 {
+            let m = self.dev.as_mut().expect("gpu_layers > 0 requires MuseDev");
+            let d = crate::deepseek::mat::dev::get().expect("the device forward was built on it").lock().unwrap();
+            x = m.forward_prefix(&d, cfg, &layer_refs(&self.layers), &x, p0, nt, verify, &self.capture_layers, |_, f| {
+                for (t, row) in f.chunks_exact(n).enumerate() { chunk_feats[t].extend_from_slice(row); }
+            }).unwrap_or_else(|e| panic!("Muse Glimmer GPU prefix (0..{cpu_start}), {nt} tokens at {p0}: {e:#}"));
+            if let Some(rt) = &mut self.placement_rt {
+                rt.diag.record_handoff(nt * n * std::mem::size_of::<f32>());
+            }
+        }
+
+        // Case 2b / Case 3: CPU tail (`cpu_start..cfg.n_layer`, or all `0..cfg.n_layer` when `cpu_start == 0`).
         let nh = cfg.n_head;
         let nkv = cfg.n_head_kv;
         let hd = cfg.head_dim;
         let qw = nh * hd;
         let kvw = nkv * hd;
-        let angles = rope_table(p0, nt, hd, cfg.rope_base);
+        let angles = if cpu_start < cfg.n_layer {
+            rope_table(p0, nt, hd, cfg.rope_base)
+        } else {
+            Vec::new()
+        };
         let mut tmp_n = vec![0f32; n];
-        for il in 0..cfg.n_layer {
+        for il in cpu_start..cfg.n_layer {
             let l = &self.layers[il];
             // pre-attention norm
             let mut nrm = vec![0f32; nt * n];
@@ -582,13 +1166,13 @@ impl<'a> MuseModel<'a> {
     }
 
     fn trim_cache(&mut self) {
-        if self.dev.is_some() { return; }
-        // Sliding-window layers only ever read the last `window` rows: trim in slack chunks so a
+        if self.gpu_layers >= self.cfg.n_layer { return; }
+        // Sliding-window CPU-tail layers only ever read the last `window` rows: trim in slack chunks so a
         // long context does not keep their whole K/V history (the global layers still need it).
         let cfg = &self.cfg;
         let kvw = cfg.n_head_kv * cfg.head_dim;
         let total = self.toks.len();
-        for il in 0..cfg.n_layer {
+        for il in self.gpu_layers..cfg.n_layer {
             if !cfg.swa[il] || cfg.window == 0 { continue; }
             let rows = total - self.cache_base[il];
             if rows > cfg.window + 256 {
@@ -616,8 +1200,6 @@ impl<'a> MuseModel<'a> {
     }
 
     /// Feed a prompt (with optional projector embedding per token) and return the last token's logits.
-    /// `flush` runs after every forwarded chunk when layer capture is enabled, so a drafter can
-    /// consume captured features without holding the whole prompt in memory.
     pub fn prefill_seq_with(&mut self, seq: &[(u32, Option<&[f32]>)], mut flush: impl FnMut(&mut Self)) -> Vec<f32> {
         let Some((last, head)) = seq.split_last() else { return Vec::new() };
         let chunk = prompt_chunk();
@@ -656,8 +1238,8 @@ impl<'a> MuseModel<'a> {
             self.toks.truncate(keep_len);
             if !self.capture_layers.is_empty() { self.pending_feats.truncate(pf0 + next_idx + 1); }
             let kvw = self.cfg.n_head_kv * self.cfg.head_dim;
-            // On the GPU the next forward writes over the rows past `toks`.
-            for il in (0..self.cfg.n_layer).filter(|_| self.dev.is_none()) {
+            // GPU prefix layers overwrite rows past `toks` on the next forward; truncate CPU tail layers `gpu_layers..n_layer`.
+            for il in self.gpu_layers..self.cfg.n_layer {
                 let base = self.cache_base[il];
                 if keep_len <= base {
                     self.k_cache[il].clear();
@@ -691,6 +1273,16 @@ impl<'a> MuseModel<'a> {
     #[cfg(test)]
     pub(super) fn debug_dev_cache_state(&self) -> Option<(usize, Vec<usize>)> {
         self.dev.as_ref().map(MuseDev::debug_cache_state)
+    }
+
+    #[cfg(test)]
+    pub(super) fn debug_layer_residency(&self) -> (Vec<bool>, bool) {
+        let layer_gpu = self
+            .layers
+            .iter()
+            .map(|l| l.mats().iter().all(|m| !m.host_only()))
+            .collect();
+        (layer_gpu, !self.out_w.host_only())
     }
 }
 
@@ -754,7 +1346,8 @@ mod tests {
         MuseModel {
             cfg, tok_embd: mat(), out_norm: norm(), out_w: mat(), layers: vec![layer],
             k_cache: vec![vec![]], v_cache: vec![vec![]],
-            cache_base: vec![0], toks: vec![], capture_layers: vec![0], pending_feats: vec![], dev: None,
+            cache_base: vec![0], toks: vec![], capture_layers: vec![0], pending_feats: vec![],
+            dev: None, gpu_layers: 0, placement_rt: None,
         }
     }
 
